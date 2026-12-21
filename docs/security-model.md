@@ -24,7 +24,7 @@ Secrets live in Windows Credential Manager. Configuration stores only a credenti
 
 ## Local IPC
 
-The daemon listens only on a Windows named pipe. It does not bind TCP. The v0.1 experiment uses the operating system's default named-pipe security descriptor and a data-root-derived pipe name. A production version should add an explicit current-user-only DACL and single-instance verification.
+The daemon listens only on a Windows named pipe. It does not bind TCP. Every pipe instance has a protected DACL containing a single full-access ACE for the current process token's user SID, and remote pipe clients are rejected. The daemon also holds a data-root-scoped exclusive lock; duplicate startup fails with an explicit diagnostic instead of serving a second instance.
 
 ## Limitations
 
@@ -33,3 +33,4 @@ The daemon listens only on a Windows named pipe. It does not bind TCP. The v0.1 
 - There is no security sandbox around stdio servers.
 - Prompt injection remains possible in displayed content. Policy gates execution but cannot make untrusted content trustworthy.
 - The cache is protected by the current user's profile ACL, not application-level encryption.
+- A stdio MCP server still runs with the current user's full operating-system privileges even though its inherited environment is minimized.

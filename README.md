@@ -17,6 +17,14 @@
 
 Search and inspect operate on a local SQLite FTS5 catalog. Tool calls pass through an explicit policy before reaching an upstream server. Model-visible results default to 16 KiB and 20 array items; complete results are cached locally when truncation occurs.
 
+Long-running operation is bounded by default:
+
+- The named pipe has a protected DACL containing only the current user's SID.
+- A data-root instance lock makes duplicate daemon startup fail with a clear diagnostic.
+- Enabled servers refresh every 15 minutes; failures retry with capped exponential backoff.
+- Complete-result cache entries expire after 24 hours and are capped at 256 MiB.
+- `daemon.jsonl` rotates at 5 MiB with three backups.
+
 ## Build
 
 Prerequisites:
@@ -53,6 +61,35 @@ $env:MCP_HUB_DAEMON_BIN = "$PWD\target\release\mcp-hubd.exe"
 ```
 
 The daemon starts on demand. Without `MCP_HUB_DATA_ROOT`, state lives under `%LOCALAPPDATA%\mcp-hub`.
+
+## Operate a long-running installation
+
+Manage one server without replacing unrelated settings:
+
+```powershell
+mcp-hub server disable docs
+mcp-hub server update docs --enabled true --timeout-ms 15000
+mcp-hub server enable docs
+mcp-hub server status docs
+```
+
+`server add` remains an explicit full replacement. `server enable`, `server disable`, and `server update` preserve the stored transport unless a new `--url` or `--stdio -- <command>` is supplied. Disabling a server clears its live session and blocks refresh, tool calls, and resource reads.
+
+Inspect or change background refresh, storage, and maintenance policy:
+
+```powershell
+mcp-hub schedule get
+mcp-hub schedule set --interval-ms 900000 --retry-initial-ms 5000 --retry-max-ms 300000
+
+mcp-hub storage get
+mcp-hub storage set --cache-max-bytes 268435456 --cache-max-age-ms 86400000 `
+  --log-max-bytes 5242880 --log-backups 3
+
+mcp-hub maintenance run
+mcp-hub doctor
+```
+
+Refresh attempts and consecutive failures are persisted in SQLite. Failure status and the next scheduled attempt remain available through `server status` and `doctor`, and the last successful catalog is preserved when a refresh fails. The daemon performs cache and stale-temporary-file maintenance at startup and every minute.
 
 ## Add an MCP server
 
@@ -177,6 +214,7 @@ The smoke script creates an isolated temporary data root, catalogs 100 fixture t
 - Search and inspect require a prior successful server refresh.
 - The daemon and gateway communicate on Windows only.
 - Byte measurements are not model-specific token counts.
+- Scheduled refresh performs discovery only; it never invokes upstream tools.
 
 See `docs/architecture.md` and `docs/security-model.md` for implementation and trust boundaries.
 

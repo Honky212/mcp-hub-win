@@ -11,12 +11,10 @@ use crate::state::AppState;
 
 #[cfg(windows)]
 pub async fn serve(pipe_name: &str, state: Arc<AppState>) -> anyhow::Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-
     let (stopping, mut stopped) = tokio::sync::watch::channel(false);
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .create(pipe_name)?;
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    let mut server = create_server(pipe_name, true)?;
     loop {
         tokio::select! {
             result = server.connect() => result?,
@@ -26,9 +24,10 @@ pub async fn serve(pipe_name: &str, state: Arc<AppState>) -> anyhow::Result<()> 
                 }
                 continue;
             }
+            _ = &mut ctrl_c => break,
         }
         let current = server;
-        server = ServerOptions::new().create(pipe_name)?;
+        server = create_server(pipe_name, false)?;
         let state = state.clone();
         let stopping_for_client = stopping.clone();
         tokio::spawn(async move {
@@ -41,6 +40,21 @@ pub async fn serve(pipe_name: &str, state: Arc<AppState>) -> anyhow::Result<()> 
         });
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn create_server(
+    pipe_name: &str,
+    first_pipe_instance: bool,
+) -> anyhow::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let mut options = ServerOptions::new();
+    options
+        .first_pipe_instance(first_pipe_instance)
+        .reject_remote_clients(true);
+    crate::pipe_security::create(&options, pipe_name)
+        .map_err(|error| anyhow::anyhow!("creating named pipe {pipe_name}: {error}"))
 }
 
 #[cfg(not(windows))]
@@ -182,14 +196,10 @@ async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
 }
 
 fn append_log(state: &AppState, value: serde_json::Value) {
-    use std::io::Write;
-
-    let path = state.root.join("logs").join("daemon.jsonl");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{value}");
-    }
+    let policy = state
+        .config_store
+        .load()
+        .map(|config| config.storage)
+        .unwrap_or_default();
+    let _ = crate::logging::append(&state.root, value, &policy);
 }

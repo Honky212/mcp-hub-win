@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use mcp_hub_core::{
 };
 use rmcp::model::ResourceContents;
 use serde_json::{Value, json};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 pub struct AppState {
     pub root: std::path::PathBuf,
@@ -19,6 +19,9 @@ pub struct AppState {
     pub catalog: CatalogStore,
     secrets: Arc<dyn SecretStore>,
     sessions: RwLock<HashMap<String, Arc<mcp_hub_core::ConnectedServer>>>,
+    refresh_gates: RwLock<HashMap<String, Arc<Mutex<()>>>>,
+    refresh_in_flight: RwLock<HashSet<String>>,
+    config_updates: Mutex<()>,
     profile_store: SkillProfileStore,
     cache_dir: std::path::PathBuf,
 }
@@ -44,6 +47,9 @@ impl AppState {
             catalog,
             secrets,
             sessions: RwLock::new(HashMap::new()),
+            refresh_gates: RwLock::new(HashMap::new()),
+            refresh_in_flight: RwLock::new(HashSet::new()),
+            config_updates: Mutex::new(()),
             root,
         }))
     }
@@ -52,12 +58,47 @@ impl AppState {
         match request {
             RpcRequest::Ping => (RpcReply::ok(json!({"pong": true})), false),
             RpcRequest::Shutdown => (RpcReply::ok(json!({"stopping": true})), true),
-            RpcRequest::ServerAdd { config } => (self.server_add(config), false),
+            RpcRequest::ServerAdd { config } => (self.server_add(config).await, false),
             RpcRequest::ServerList => (self.server_list(), false),
+            RpcRequest::ServerUpdate { update } => (self.server_update(update).await, false),
             RpcRequest::ServerRemove { server_id } => (self.server_remove(&server_id).await, false),
             RpcRequest::ServerRefresh { server_id } => {
                 (self.server_refresh(&server_id).await, false)
             }
+            RpcRequest::ServerStatus { server_id } => {
+                (reply(self.server_status(server_id.as_deref())), false)
+            }
+            RpcRequest::RefreshScheduleGet => (
+                reply(self.config_store.load().map(|config| config.refresh)),
+                false,
+            ),
+            RpcRequest::RefreshScheduleSet { schedule } => {
+                let _update = self.config_updates.lock().await;
+                let result = (|| {
+                    let mut config = self.config_store.load()?;
+                    config.refresh = schedule.clone();
+                    config.validate()?;
+                    self.config_store.save(&config)?;
+                    Ok(schedule)
+                })();
+                (reply(result), false)
+            }
+            RpcRequest::StoragePolicyGet => (
+                reply(self.config_store.load().map(|config| config.storage)),
+                false,
+            ),
+            RpcRequest::StoragePolicySet { policy } => {
+                let _update = self.config_updates.lock().await;
+                let result = (|| {
+                    let mut config = self.config_store.load()?;
+                    config.storage = policy.clone();
+                    config.validate()?;
+                    self.config_store.save(&config)?;
+                    Ok(policy)
+                })();
+                (reply(result), false)
+            }
+            RpcRequest::MaintenanceRun => (reply(self.run_maintenance()), false),
             RpcRequest::CatalogSearch(request) => {
                 let result = self.catalog.search(&request);
                 if result.is_ok() {
@@ -122,7 +163,8 @@ impl AppState {
         }
     }
 
-    fn server_add(&self, server: ServerConfig) -> RpcReply {
+    async fn server_add(&self, server: ServerConfig) -> RpcReply {
+        let _update = self.config_updates.lock().await;
         let result = (|| {
             let mut config = self.config_store.load()?;
             config.upsert_server(server)?;
@@ -140,16 +182,163 @@ impl AppState {
         )
     }
 
+    async fn server_update(&self, update: mcp_hub_core::ServerUpdate) -> RpcReply {
+        let result = {
+            let _update = self.config_updates.lock().await;
+            (|| {
+                let mut config = self.config_store.load()?;
+                let server = config.update_server(&update)?;
+                self.config_store.save(&config)?;
+                Ok(server)
+            })()
+        };
+        let server = match result {
+            Ok(server) => server,
+            Err(error) => return RpcReply::err(error),
+        };
+        let session_cleared = !server.is_enabled() || update.transport.is_some();
+        if session_cleared {
+            self.clear_session(server.id()).await;
+        }
+        reply(Ok(json!({
+            "server": server,
+            "session_cleared": session_cleared
+        })))
+    }
+
     async fn server_remove(&self, server_id: &str) -> RpcReply {
-        let result = (|| {
-            let mut config = self.config_store.load()?;
-            let removed = config.remove_server(server_id);
-            self.config_store.save(&config)?;
-            self.catalog.remove_server(server_id)?;
-            Ok(json!({"removed": removed}))
-        })();
-        self.sessions.write().await.remove(server_id);
+        let result = {
+            let _update = self.config_updates.lock().await;
+            (|| {
+                let mut config = self.config_store.load()?;
+                let removed = config.remove_server(server_id);
+                self.config_store.save(&config)?;
+                self.catalog.remove_server(server_id)?;
+                Ok(json!({"removed": removed}))
+            })()
+        };
+        self.clear_session(server_id).await;
         reply(result)
+    }
+
+    async fn clear_session(&self, server_id: &str) {
+        let previous = self.sessions.write().await.remove(server_id);
+        if let Some(previous) = previous
+            && let Ok(previous) = Arc::try_unwrap(previous)
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(2), previous.cancel()).await;
+        }
+    }
+
+    async fn refresh_gate(&self, server_id: &str) -> Arc<Mutex<()>> {
+        if let Some(gate) = self.refresh_gates.read().await.get(server_id) {
+            return gate.clone();
+        }
+        self.refresh_gates
+            .write()
+            .await
+            .entry(server_id.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    pub async fn refresh_due_servers(self: &Arc<Self>) -> HubResult<()> {
+        let config = self.config_store.load()?;
+        if !config.refresh.enabled {
+            return Ok(());
+        }
+        let now_ms = crate::scheduler::current_unix_ms();
+        let mut due = Vec::new();
+        for server in config.servers.iter().filter(|server| server.is_enabled()) {
+            let status = self.catalog.server_status(server.id())?;
+            if crate::scheduler::next_attempt_ms(&config.refresh, status.as_ref()) <= now_ms {
+                due.push(server.id().to_owned());
+            }
+        }
+
+        let mut in_flight = self.refresh_in_flight.write().await;
+        for server_id in due {
+            if !in_flight.insert(server_id.clone()) {
+                continue;
+            }
+            let state = self.clone();
+            tokio::spawn(async move {
+                let gate = state.refresh_gate(&server_id).await;
+                if let Ok(_refresh) = gate.try_lock() {
+                    let _ = state.refresh_inner_locked(&server_id).await;
+                }
+                state.refresh_in_flight.write().await.remove(&server_id);
+            });
+        }
+        Ok(())
+    }
+
+    fn server_status(&self, server_id: Option<&str>) -> HubResult<Value> {
+        let config = self.config_store.load()?;
+        let servers = if let Some(server_id) = server_id {
+            vec![
+                config
+                    .server(server_id)
+                    .cloned()
+                    .ok_or_else(|| unknown_server(server_id))?,
+            ]
+        } else {
+            config.servers.clone()
+        };
+        let now_ms = crate::scheduler::current_unix_ms();
+        let mut values = Vec::with_capacity(servers.len());
+        for server in servers {
+            let status = self.catalog.server_status(server.id())?;
+            let next_attempt_ms = (config.refresh.enabled && server.is_enabled()).then(|| {
+                crate::scheduler::next_attempt_ms(&config.refresh, status.as_ref()).max(now_ms)
+            });
+            values.push(json!({
+                "server_id": server.id(),
+                "enabled": server.is_enabled(),
+                "timeout_ms": server.timeout_ms(),
+                "refresh": status.map(|status| json!({
+                    "catalog_present": true,
+                    "stale": status.stale,
+                    "last_attempt_at": status.refreshed_at,
+                    "last_error": status.last_error,
+                    "consecutive_failures": status.consecutive_failures,
+                    "next_attempt_unix_ms": next_attempt_ms
+                })).unwrap_or_else(|| json!({
+                    "catalog_present": false,
+                    "stale": false,
+                    "last_attempt_at": null,
+                    "last_error": null,
+                    "consecutive_failures": 0,
+                    "next_attempt_unix_ms": next_attempt_ms
+                }))
+            }));
+        }
+        Ok(json!({
+            "servers": values,
+            "schedule": config.refresh
+        }))
+    }
+
+    pub fn run_maintenance(&self) -> HubResult<Value> {
+        let config = self.config_store.load()?;
+        let now = std::time::SystemTime::now();
+        let removed_temporary_files =
+            mcp_hub_core::maintenance::cleanup_stale_root_temporaries(&self.root, now);
+        let report = mcp_hub_core::maintenance::prune_cache(&self.cache_dir, &config.storage, now)?;
+        Ok(json!({
+            "removed_temporary_files": removed_temporary_files,
+            "cache": report,
+            "storage": config.storage
+        }))
+    }
+
+    fn log_event(&self, event: Value) {
+        let policy = self
+            .config_store
+            .load()
+            .map(|config| config.storage)
+            .unwrap_or_default();
+        let _ = crate::logging::append(&self.root, event, &policy);
     }
 
     async fn server_refresh(&self, server_id: &str) -> RpcReply {
@@ -158,6 +347,12 @@ impl AppState {
     }
 
     async fn refresh_inner(&self, server_id: &str) -> HubResult<Value> {
+        let gate = self.refresh_gate(server_id).await;
+        let _refresh = gate.lock().await;
+        self.refresh_inner_locked(server_id).await
+    }
+
+    async fn refresh_inner_locked(&self, server_id: &str) -> HubResult<Value> {
         let config = self.config_store.load()?;
         let server_config = config
             .server(server_id)
@@ -188,12 +383,52 @@ impl AppState {
         let (session, snapshot) = match connected {
             Ok(value) => value,
             Err(error) => {
+                let current_config = self.config_store.load()?;
+                if current_config.server(server_config.id()) != Some(&server_config) {
+                    self.log_event(json!({
+                        "timestamp_unix_ms": crate::scheduler::current_unix_ms(),
+                        "event": "refresh_discarded",
+                        "server_id": server_config.id(),
+                        "reason": "configuration_changed_during_refresh"
+                    }));
+                    return Err(HubError::new(
+                        HubErrorCode::ServerUnavailable,
+                        format!(
+                            "server {} configuration changed while refresh was running",
+                            server_config.id()
+                        ),
+                    ));
+                }
                 let _ = self
                     .catalog
                     .mark_server_failed(server_config.id(), error.message());
+                self.log_event(json!({
+                    "timestamp_unix_ms": crate::scheduler::current_unix_ms(),
+                    "event": "refresh_failed",
+                    "server_id": server_config.id(),
+                    "error_code": error.code(),
+                    "error": error.message()
+                }));
                 return Err(error);
             }
         };
+        let current_config = self.config_store.load()?;
+        if current_config.server(server_config.id()) != Some(&server_config) {
+            let _ = tokio::time::timeout(Duration::from_secs(2), session.cancel()).await;
+            self.log_event(json!({
+                "timestamp_unix_ms": crate::scheduler::current_unix_ms(),
+                "event": "refresh_discarded",
+                "server_id": server_config.id(),
+                "reason": "configuration_changed_during_refresh"
+            }));
+            return Err(HubError::new(
+                HubErrorCode::ServerUnavailable,
+                format!(
+                    "server {} configuration changed while refresh was running",
+                    server_config.id()
+                ),
+            ));
+        }
         self.catalog
             .replace_server_snapshot(server_config.id(), &snapshot)?;
         let previous = self
@@ -204,8 +439,16 @@ impl AppState {
         if let Some(previous) = previous
             && let Ok(previous) = Arc::try_unwrap(previous)
         {
-            let _ = previous.cancel().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), previous.cancel()).await;
         }
+        self.log_event(json!({
+            "timestamp_unix_ms": crate::scheduler::current_unix_ms(),
+            "event": "refresh_succeeded",
+            "server_id": server_config.id(),
+            "tools": snapshot.tools.len(),
+            "resources": snapshot.resources.len(),
+            "skills": snapshot.skills.len()
+        }));
         Ok(json!({
             "server_id": server_config.id(),
             "tools": snapshot.tools.len(),
@@ -246,6 +489,16 @@ impl AppState {
         let result = async {
             let (server_id, tool_name) = split_reference(reference)?;
             let tool = self.catalog.inspect_tool(server_id, tool_name)?;
+            let config = self.config_store.load()?;
+            let server_config = config
+                .server(server_id)
+                .ok_or_else(|| unknown_server(server_id))?;
+            if !server_config.is_enabled() {
+                return Err(HubError::new(
+                    HubErrorCode::ServerUnavailable,
+                    format!("server {server_id} is disabled"),
+                ));
+            }
             let session = self
                 .sessions
                 .read()
@@ -258,10 +511,6 @@ impl AppState {
                         format!("server {server_id} has no active session; refresh it first"),
                     )
                 })?;
-            let config = self.config_store.load()?;
-            let server_config = config
-                .server(server_id)
-                .ok_or_else(|| unknown_server(server_id))?;
             let invocation = InvocationService::new(
                 self.policy(),
                 budget.unwrap_or_default(),
@@ -295,6 +544,16 @@ impl AppState {
     async fn item_read(&self, reference: &str, max_bytes: usize) -> RpcReply {
         let result = async {
             let (server_id, uri) = split_reference(reference)?;
+            let config = self.config_store.load()?;
+            let server_config = config
+                .server(server_id)
+                .ok_or_else(|| unknown_server(server_id))?;
+            if !server_config.is_enabled() {
+                return Err(HubError::new(
+                    HubErrorCode::ServerUnavailable,
+                    format!("server {server_id} is disabled"),
+                ));
+            }
             let session = self
                 .sessions
                 .read()
@@ -307,13 +566,7 @@ impl AppState {
                         format!("server {server_id} is not connected"),
                     )
                 })?;
-            let config = self.config_store.load()?;
-            let timeout = Duration::from_millis(
-                config
-                    .server(server_id)
-                    .ok_or_else(|| unknown_server(server_id))?
-                    .timeout_ms(),
-            );
+            let timeout = Duration::from_millis(server_config.timeout_ms());
             let resource = session.read_resource(uri, timeout).await?;
             let contents = resource
                 .contents
@@ -407,14 +660,24 @@ impl AppState {
 
     fn doctor(&self) -> HubResult<Value> {
         let config = self.config_store.load()?;
+        let servers = self.server_status(None)?;
+        let degraded = servers["servers"].as_array().is_some_and(|servers| {
+            servers
+                .iter()
+                .any(|server| server["refresh"]["stale"] == true)
+        });
         Ok(json!({
             "ok": true,
+            "degraded": degraded,
             "data_root": self.root,
             "config_version": config.version,
             "configured_servers": config.servers.len(),
             "catalog_servers": self.catalog.server_count()?,
             "catalog_bytes": self.catalog.catalog_bytes()?,
             "cache_writable": self.root.join("cache").join("results").is_dir(),
+            "refresh_schedule": config.refresh,
+            "storage_policy": config.storage,
+            "servers": servers["servers"],
             "protocol_version": mcp_hub_core::PROTOCOL_VERSION
         }))
     }
@@ -532,6 +795,274 @@ mod tests {
     use super::*;
 
     const SENTINEL: &str = "mcp-hub-sentinel-leak-check-7f6c";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_configuration_changes_are_not_lost() {
+        let daemon_root = tempfile::tempdir().unwrap();
+        let state = AppState::open(daemon_root.path()).unwrap();
+        let (added, _) = state
+            .handle(RpcRequest::ServerAdd {
+                config: ServerConfig::Http {
+                    id: "docs".into(),
+                    url: "https://example.invalid/mcp".into(),
+                    credential_ref: None,
+                    enabled: true,
+                    timeout_ms: 5_000,
+                    allow_insecure_localhost: false,
+                },
+            })
+            .await;
+        assert!(added.error.is_none());
+
+        let (timeout, schedule) = tokio::join!(
+            state.handle(RpcRequest::ServerUpdate {
+                update: mcp_hub_core::ServerUpdate {
+                    server_id: "docs".into(),
+                    enabled: None,
+                    timeout_ms: Some(7_000),
+                    transport: None,
+                },
+            }),
+            state.handle(RpcRequest::RefreshScheduleSet {
+                schedule: mcp_hub_core::RefreshSchedule {
+                    enabled: true,
+                    interval_ms: 1_000,
+                    retry_initial_ms: 500,
+                    retry_max_ms: 2_000,
+                },
+            })
+        );
+        assert!(timeout.0.error.is_none(), "{:?}", timeout.0.error);
+        assert!(schedule.0.error.is_none(), "{:?}", schedule.0.error);
+
+        let config = state.config_store.load().unwrap();
+        assert_eq!(config.server("docs").unwrap().timeout_ms(), 7_000);
+        assert_eq!(config.refresh.interval_ms, 1_000);
+    }
+
+    #[tokio::test]
+    async fn scheduler_skips_a_server_whose_manual_refresh_holds_the_gate() {
+        let daemon_root = tempfile::tempdir().unwrap();
+        let state = AppState::open(daemon_root.path()).unwrap();
+        let mut config = Config::default();
+        config
+            .upsert_server(ServerConfig::Http {
+                id: "busy".into(),
+                url: "https://example.invalid/mcp".into(),
+                credential_ref: None,
+                enabled: true,
+                timeout_ms: 500,
+                allow_insecure_localhost: false,
+            })
+            .unwrap();
+        state.config_store.save(&config).unwrap();
+        let gate = state.refresh_gate("busy").await;
+        let _held = gate.lock().await;
+
+        state.refresh_due_servers().await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !state.refresh_in_flight.read().await.is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert!(state.catalog.server_status("busy").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn removing_a_server_during_a_failed_refresh_does_not_resurrect_status() {
+        let daemon_root = tempfile::tempdir().unwrap();
+        let fixture = mcp_hub_fixture::spawn_http(
+            mcp_hub_fixture::Fixture::new("slow", 3).with_stall(true),
+            "fixture-token",
+            "127.0.0.1:0".parse().unwrap(),
+            mcp_hub_fixture::HttpAuthMode::Validate,
+            false,
+        )
+        .await
+        .unwrap();
+        let secrets = Arc::new(MemorySecretStore::default());
+        secrets.set("mcp-hub/slow", "fixture-token").unwrap();
+        let state = AppState::open_with_secrets(daemon_root.path(), secrets).unwrap();
+        let mut config = Config::default();
+        config
+            .upsert_server(ServerConfig::Http {
+                id: "slow".into(),
+                url: fixture.endpoint().into(),
+                credential_ref: Some("mcp-hub/slow".into()),
+                enabled: true,
+                timeout_ms: 200,
+                allow_insecure_localhost: true,
+            })
+            .unwrap();
+        state.config_store.save(&config).unwrap();
+
+        let refresh_state = state.clone();
+        let refresh = tokio::spawn(async move { refresh_state.refresh_inner("slow").await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (removed, _) = state
+            .handle(RpcRequest::ServerRemove {
+                server_id: "slow".into(),
+            })
+            .await;
+        assert!(removed.error.is_none(), "{:?}", removed.error);
+        let _ = refresh.await.unwrap();
+
+        assert!(state.catalog.server_status("slow").unwrap().is_none());
+        drop(state);
+        fixture.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scheduled_refresh_records_failures_without_removing_the_last_catalog() {
+        let daemon_root = tempfile::tempdir().unwrap();
+        let fixture = mcp_hub_fixture::spawn_http(
+            mcp_hub_fixture::Fixture::new("scheduled", 3),
+            "fixture-token",
+            "127.0.0.1:0".parse().unwrap(),
+            mcp_hub_fixture::HttpAuthMode::Validate,
+            false,
+        )
+        .await
+        .unwrap();
+        let secrets = Arc::new(MemorySecretStore::default());
+        secrets.set("mcp-hub/scheduled", "fixture-token").unwrap();
+        let state = AppState::open_with_secrets(daemon_root.path(), secrets).unwrap();
+        let mut config = Config {
+            refresh: mcp_hub_core::RefreshSchedule {
+                enabled: true,
+                interval_ms: 250,
+                retry_initial_ms: 100,
+                retry_max_ms: 500,
+            },
+            ..Config::default()
+        };
+        config
+            .upsert_server(ServerConfig::Http {
+                id: "scheduled".into(),
+                url: fixture.endpoint().into(),
+                credential_ref: Some("mcp-hub/scheduled".into()),
+                enabled: true,
+                timeout_ms: 500,
+                allow_insecure_localhost: true,
+            })
+            .unwrap();
+        state.config_store.save(&config).unwrap();
+
+        state.refresh_due_servers().await.unwrap();
+        let refreshed =
+            wait_for_status(&state, "scheduled", |status| status.last_error.is_none()).await;
+        assert!(!refreshed.stale);
+        assert_eq!(state.catalog.item_count(ItemKind::Tool).unwrap(), 3);
+
+        state.clear_session("scheduled").await;
+        fixture.stop().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        state.refresh_due_servers().await.unwrap();
+        let failed = wait_for_status(&state, "scheduled", |status| {
+            status.consecutive_failures > 0
+        })
+        .await;
+        assert!(failed.stale);
+        assert!(failed.last_error.is_some());
+        assert_eq!(state.catalog.item_count(ItemKind::Tool).unwrap(), 3);
+    }
+
+    async fn wait_for_status(
+        state: &Arc<AppState>,
+        server_id: &str,
+        predicate: impl Fn(&mcp_hub_core::ServerRefreshStatus) -> bool,
+    ) -> mcp_hub_core::ServerRefreshStatus {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = state.catalog.server_status(server_id).unwrap()
+                && predicate(&status)
+            {
+                return status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "status did not settle"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn disabling_a_server_clears_its_session_and_blocks_refresh_and_calls() {
+        let daemon_root = tempfile::tempdir().unwrap();
+        let fixture = mcp_hub_fixture::spawn_http(
+            mcp_hub_fixture::Fixture::new("http-fixture", 3),
+            "fixture-token",
+            "127.0.0.1:0".parse().unwrap(),
+            mcp_hub_fixture::HttpAuthMode::Validate,
+            false,
+        )
+        .await
+        .unwrap();
+        let secrets = Arc::new(MemorySecretStore::default());
+        secrets.set("mcp-hub/test-http", "fixture-token").unwrap();
+        let state = AppState::open_with_secrets(daemon_root.path(), secrets).unwrap();
+        let mut config = Config::default();
+        config
+            .upsert_server(ServerConfig::Http {
+                id: "http-fixture".into(),
+                url: fixture.endpoint().into(),
+                credential_ref: Some("mcp-hub/test-http".into()),
+                enabled: true,
+                timeout_ms: 5_000,
+                allow_insecure_localhost: true,
+            })
+            .unwrap();
+        state.config_store.save(&config).unwrap();
+
+        let (refresh, _) = state
+            .handle(RpcRequest::ServerRefresh {
+                server_id: "http-fixture".into(),
+            })
+            .await;
+        assert!(refresh.error.is_none(), "{:?}", refresh.error);
+
+        let (disabled, _) = state
+            .handle(RpcRequest::ServerUpdate {
+                update: mcp_hub_core::ServerUpdate {
+                    server_id: "http-fixture".into(),
+                    enabled: Some(false),
+                    timeout_ms: None,
+                    transport: None,
+                },
+            })
+            .await;
+        assert!(disabled.error.is_none(), "{:?}", disabled.error);
+        assert_eq!(disabled.result.unwrap()["session_cleared"], true);
+
+        let (call, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_search".into(),
+                arguments: json!({"query": "guide"}),
+                approved: true,
+                budget: None,
+            })
+            .await;
+        assert_eq!(
+            call.error.as_ref().map(HubError::code),
+            Some(HubErrorCode::ServerUnavailable)
+        );
+        assert!(call.error.unwrap().message().contains("disabled"));
+
+        let (refresh, _) = state
+            .handle(RpcRequest::ServerRefresh {
+                server_id: "http-fixture".into(),
+            })
+            .await;
+        assert_eq!(
+            refresh.error.as_ref().map(HubError::code),
+            Some(HubErrorCode::InvalidArguments)
+        );
+        assert!(refresh.error.unwrap().message().contains("disabled"));
+
+        fixture.stop().await.unwrap();
+    }
 
     #[tokio::test]
     async fn credential_injection_does_not_leak_to_daemon_files() {

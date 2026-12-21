@@ -63,6 +63,18 @@ pub enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommand,
+    },
+    Storage {
+        #[command(subcommand)]
+        command: StorageCommand,
+    },
+    Maintenance {
+        #[command(subcommand)]
+        command: MaintenanceCommand,
+    },
     Auth {
         #[command(subcommand)]
         command: AuthCommand,
@@ -73,8 +85,12 @@ pub enum Command {
 pub enum ServerCommand {
     Add(ServerAddArgs),
     List,
+    Update(ServerUpdateArgs),
+    Enable { server_id: String },
+    Disable { server_id: String },
     Remove { server_id: String },
     Refresh { server_id: String },
+    Status { server_id: Option<String> },
 }
 
 #[derive(Debug, Args)]
@@ -89,6 +105,23 @@ pub struct ServerAddArgs {
     #[arg(long, default_value_t = 10_000)]
     pub timeout_ms: u64,
     #[arg(last = true, required_unless_present = "url")]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ServerUpdateArgs {
+    pub server_id: String,
+    #[arg(long, allow_hyphen_values = true)]
+    pub enabled: Option<bool>,
+    #[arg(long)]
+    pub timeout_ms: Option<u64>,
+    #[arg(long)]
+    pub url: Option<String>,
+    #[arg(long)]
+    pub credential_ref: Option<String>,
+    #[arg(long)]
+    pub stdio: bool,
+    #[arg(last = true)]
     pub command: Vec<String>,
 }
 
@@ -143,6 +176,41 @@ pub enum SkillsCommand {
 #[derive(Debug, Subcommand)]
 pub enum DaemonCommand {
     Stop,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ScheduleCommand {
+    Get,
+    Set {
+        #[arg(long, allow_hyphen_values = true)]
+        enabled: Option<bool>,
+        #[arg(long)]
+        interval_ms: Option<u64>,
+        #[arg(long)]
+        retry_initial_ms: Option<u64>,
+        #[arg(long)]
+        retry_max_ms: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StorageCommand {
+    Get,
+    Set {
+        #[arg(long)]
+        cache_max_bytes: Option<u64>,
+        #[arg(long)]
+        cache_max_age_ms: Option<u64>,
+        #[arg(long)]
+        log_max_bytes: Option<u64>,
+        #[arg(long)]
+        log_backups: Option<usize>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MaintenanceCommand {
+    Run,
 }
 
 #[derive(Debug, Subcommand)]

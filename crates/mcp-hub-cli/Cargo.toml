@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-fs2.workspace = true
 mcp-hub-core = { path = "../mcp-hub-core" }
 rpassword.workspace = true
 serde.workspace = true

@@ -17,13 +17,23 @@ mcp-hub-gateway.exe ───────┼────────────
 
 The daemon owns configuration, the catalog database, policy rules, active MCP sessions, profiles, statistics, and cached full results. Clients do not open the database directly.
 
-The named pipe name includes a hash of the normalized data-root path. Each frame is newline-delimited JSON and is limited to 8 MiB. Requests and responses carry the daemon protocol version and a unique request ID.
+The named pipe name includes a hash of the normalized data-root path. Every pipe instance uses a protected DACL with one full-access ACE for the current user's SID and rejects remote clients. Each frame is newline-delimited JSON and is limited to 8 MiB. Requests and responses carry the daemon protocol version and a unique request ID.
+
+Workflow-3 RPC additions use protocol version 2. Client-visible configuration mutations are serialized inside the daemon, and `config.toml` replacement uses an atomic OS rename so concurrent readers never observe a missing or partially written file.
+
+The daemon holds an exclusive `daemon.lock` for its lifetime. CLI and Gateway autostart share a separate `daemon.start.lock`; the lock holder starts the daemon and waits for `Ping` before releasing it, so concurrent first callers converge on one daemon. Normal shutdown removes the lifetime lock file, while OS file locking releases it automatically after a crash.
 
 ## Discovery
 
 `server refresh` connects to one upstream server, follows tool and resource pagination, rejects repeated cursors, applies item and byte limits, and replaces that server's catalog in one SQLite transaction. A failed refresh preserves the previous catalog and marks the server stale.
 
 Search only reads SQLite. Inspect only reads one stored payload. Neither operation contacts an upstream server.
+
+## Background maintenance
+
+The daemon scheduler checks every 250 ms for servers whose next refresh is due. Enabled servers use the configured regular interval after success. Failures persist an increasing consecutive-failure count and retry with capped exponential backoff. A connection attempt is discarded if the server configuration changed while discovery was in flight, preventing a late refresh from reinstalling a disabled session.
+
+Once per minute, maintenance removes expired or over-quota result cache files and stale temporary files. Log writes happen before maintenance and enforce size-based rotation independently. `doctor` and `server status` report schedule, storage policy, last error, failure count, staleness, and next attempt without contacting an upstream server.
 
 ## Invocation
 

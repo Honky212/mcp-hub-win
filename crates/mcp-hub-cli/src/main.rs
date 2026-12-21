@@ -2,16 +2,16 @@ mod command;
 
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
 
 use clap::Parser;
 use command::{
-    AuthCommand, Cli, Command, DaemonCommand, DecisionArg, PolicyCommand, ServerAddArgs,
-    ServerCommand, SkillsCommand,
+    AuthCommand, Cli, Command, DaemonCommand, DecisionArg, MaintenanceCommand, PolicyCommand,
+    ScheduleCommand, ServerAddArgs, ServerCommand, ServerUpdateArgs, SkillsCommand, StorageCommand,
 };
 use mcp_hub_core::{
-    EffectDecision, HubError, HubErrorCode, ItemKind, OutputBudget, RpcRequest, SearchRequest,
-    SecretStore, ServerConfig, SkillSelection, WindowsCredentialStore, default_data_root, send_rpc,
+    EffectDecision, HubError, HubErrorCode, ItemKind, OutputBudget, RefreshSchedule, RpcRequest,
+    SearchRequest, SecretStore, ServerConfig, ServerTransportUpdate, ServerUpdate, SkillSelection,
+    StoragePolicy, WindowsCredentialStore, default_data_root, ensure_daemon_running, send_rpc,
 };
 use serde_json::{Value, json};
 
@@ -47,8 +47,28 @@ async fn run() -> Result<(), HubError> {
                     config: server_config(args)?,
                 },
                 ServerCommand::List => RpcRequest::ServerList,
+                ServerCommand::Update(args) => RpcRequest::ServerUpdate {
+                    update: server_update(args)?,
+                },
+                ServerCommand::Enable { server_id } => RpcRequest::ServerUpdate {
+                    update: ServerUpdate {
+                        server_id,
+                        enabled: Some(true),
+                        timeout_ms: None,
+                        transport: None,
+                    },
+                },
+                ServerCommand::Disable { server_id } => RpcRequest::ServerUpdate {
+                    update: ServerUpdate {
+                        server_id,
+                        enabled: Some(false),
+                        timeout_ms: None,
+                        transport: None,
+                    },
+                },
                 ServerCommand::Remove { server_id } => RpcRequest::ServerRemove { server_id },
                 ServerCommand::Refresh { server_id } => RpcRequest::ServerRefresh { server_id },
+                ServerCommand::Status { server_id } => RpcRequest::ServerStatus { server_id },
             };
             print_value(auto_rpc(&data_root, request).await?)
         }
@@ -185,6 +205,11 @@ async fn run() -> Result<(), HubError> {
         Command::Daemon {
             command: DaemonCommand::Stop,
         } => print_value(auto_rpc(&data_root, RpcRequest::Shutdown).await?),
+        Command::Schedule { command } => run_schedule(&data_root, command).await,
+        Command::Storage { command } => run_storage(&data_root, command).await,
+        Command::Maintenance {
+            command: MaintenanceCommand::Run,
+        } => print_value(auto_rpc(&data_root, RpcRequest::MaintenanceRun).await?),
     }
 }
 
@@ -245,6 +270,142 @@ fn server_config(args: ServerAddArgs) -> Result<ServerConfig, HubError> {
             timeout_ms: args.timeout_ms,
             allow_insecure_localhost: false,
         })
+    }
+}
+
+fn server_update(args: ServerUpdateArgs) -> Result<ServerUpdate, HubError> {
+    let has_command = !args.command.is_empty();
+    let has_transport =
+        args.url.is_some() || args.credential_ref.is_some() || args.stdio || has_command;
+    if args.enabled.is_none() && args.timeout_ms.is_none() && !has_transport {
+        return Err(HubError::new(
+            HubErrorCode::InvalidArguments,
+            "server update requires at least one changed setting",
+        ));
+    }
+
+    let transport = if args.stdio {
+        if args.url.is_some() || args.credential_ref.is_some() {
+            return Err(HubError::new(
+                HubErrorCode::InvalidArguments,
+                "--stdio cannot be combined with --url or --credential-ref",
+            ));
+        }
+        let (command, command_args) = args.command.split_first().ok_or_else(|| {
+            HubError::new(
+                HubErrorCode::InvalidArguments,
+                "stdio server update requires a command after --",
+            )
+        })?;
+        Some(ServerTransportUpdate::Stdio {
+            command: command.clone(),
+            args: command_args.to_vec(),
+        })
+    } else if let Some(url) = args.url {
+        if has_command {
+            return Err(HubError::new(
+                HubErrorCode::InvalidArguments,
+                "stdio command requires --stdio",
+            ));
+        }
+        Some(ServerTransportUpdate::Http {
+            url,
+            credential_ref: args.credential_ref,
+        })
+    } else if args.credential_ref.is_some() || has_command {
+        return Err(HubError::new(
+            HubErrorCode::InvalidArguments,
+            "transport changes require --url or --stdio",
+        ));
+    } else {
+        None
+    };
+
+    Ok(ServerUpdate {
+        server_id: args.server_id,
+        enabled: args.enabled,
+        timeout_ms: args.timeout_ms,
+        transport,
+    })
+}
+
+async fn run_schedule(data_root: &Path, command: ScheduleCommand) -> Result<(), HubError> {
+    match command {
+        ScheduleCommand::Get => {
+            print_value(auto_rpc(data_root, RpcRequest::RefreshScheduleGet).await?)
+        }
+        ScheduleCommand::Set {
+            enabled,
+            interval_ms,
+            retry_initial_ms,
+            retry_max_ms,
+        } => {
+            if enabled.is_none()
+                && interval_ms.is_none()
+                && retry_initial_ms.is_none()
+                && retry_max_ms.is_none()
+            {
+                return Err(HubError::new(
+                    HubErrorCode::InvalidArguments,
+                    "schedule set requires at least one changed setting",
+                ));
+            }
+            let current = auto_rpc(data_root, RpcRequest::RefreshScheduleGet).await?;
+            let mut schedule: RefreshSchedule = serde_json::from_value(current)?;
+            if let Some(value) = enabled {
+                schedule.enabled = value;
+            }
+            if let Some(value) = interval_ms {
+                schedule.interval_ms = value;
+            }
+            if let Some(value) = retry_initial_ms {
+                schedule.retry_initial_ms = value;
+            }
+            if let Some(value) = retry_max_ms {
+                schedule.retry_max_ms = value;
+            }
+            print_value(auto_rpc(data_root, RpcRequest::RefreshScheduleSet { schedule }).await?)
+        }
+    }
+}
+
+async fn run_storage(data_root: &Path, command: StorageCommand) -> Result<(), HubError> {
+    match command {
+        StorageCommand::Get => {
+            print_value(auto_rpc(data_root, RpcRequest::StoragePolicyGet).await?)
+        }
+        StorageCommand::Set {
+            cache_max_bytes,
+            cache_max_age_ms,
+            log_max_bytes,
+            log_backups,
+        } => {
+            if cache_max_bytes.is_none()
+                && cache_max_age_ms.is_none()
+                && log_max_bytes.is_none()
+                && log_backups.is_none()
+            {
+                return Err(HubError::new(
+                    HubErrorCode::InvalidArguments,
+                    "storage set requires at least one changed setting",
+                ));
+            }
+            let current = auto_rpc(data_root, RpcRequest::StoragePolicyGet).await?;
+            let mut policy: StoragePolicy = serde_json::from_value(current)?;
+            if let Some(value) = cache_max_bytes {
+                policy.cache_max_bytes = value;
+            }
+            if let Some(value) = cache_max_age_ms {
+                policy.cache_max_age_ms = value;
+            }
+            if let Some(value) = log_max_bytes {
+                policy.log_max_bytes = value;
+            }
+            if let Some(value) = log_backups {
+                policy.log_backups = value;
+            }
+            print_value(auto_rpc(data_root, RpcRequest::StoragePolicySet { policy }).await?)
+        }
     }
 }
 
@@ -342,84 +503,9 @@ async fn auto_rpc(data_root: &Path, request: RpcRequest) -> Result<Value, HubErr
     match send_rpc(data_root, request.clone()).await {
         Ok(value) => Ok(value),
         Err(error) if error.code() == HubErrorCode::DaemonUnavailable => {
-            start_daemon(data_root)?;
-            wait_ready(data_root).await?;
+            ensure_daemon_running(data_root).await?;
             send_rpc(data_root, request).await
         }
         Err(error) => Err(error),
     }
-}
-
-async fn wait_ready(data_root: &Path) -> Result<(), HubError> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if send_rpc(data_root, RpcRequest::Ping).await.is_ok() {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(HubError::new(
-                HubErrorCode::DaemonTimeout,
-                "daemon did not become ready within 10 seconds",
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-fn start_daemon(data_root: &Path) -> Result<(), HubError> {
-    use fs2::FileExt;
-
-    std::fs::create_dir_all(data_root)?;
-    let lock_path = data_root.join("daemon.start.lock");
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(lock_path)?;
-    lock.lock_exclusive()?;
-
-    let daemon = std::env::var_os("MCP_HUB_DAEMON_BIN")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(|parent| parent.join("mcp-hubd.exe")))
-        })
-        .ok_or_else(|| {
-            HubError::new(
-                HubErrorCode::DaemonUnavailable,
-                "could not locate mcp-hubd.exe",
-            )
-        })?;
-    if !daemon.is_file() {
-        return Err(HubError::new(
-            HubErrorCode::DaemonUnavailable,
-            format!(
-                "daemon binary not found at {}; build the workspace or set MCP_HUB_DAEMON_BIN",
-                daemon.display()
-            ),
-        ));
-    }
-    let mut command = std::process::Command::new(daemon);
-    command
-        .arg("--data-root")
-        .arg(data_root)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command.spawn().map_err(|error| {
-        HubError::new(
-            HubErrorCode::DaemonUnavailable,
-            format!("starting daemon: {error}"),
-        )
-    })?;
-    drop(lock);
-    Ok(())
 }

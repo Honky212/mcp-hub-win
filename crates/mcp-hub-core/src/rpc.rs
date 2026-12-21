@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::config::{RefreshSchedule, StoragePolicy};
 use crate::error::HubError;
-use crate::model::{ItemKind, OutputBudget, SearchRequest, ServerConfig};
+use crate::model::{ItemKind, OutputBudget, SearchRequest, ServerConfig, ServerUpdate};
 
 pub const RPC_MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -33,12 +34,28 @@ pub enum RpcRequest {
         config: ServerConfig,
     },
     ServerList,
+    ServerUpdate {
+        update: ServerUpdate,
+    },
     ServerRemove {
         server_id: String,
     },
     ServerRefresh {
         server_id: String,
     },
+    ServerStatus {
+        #[serde(default)]
+        server_id: Option<String>,
+    },
+    RefreshScheduleGet,
+    RefreshScheduleSet {
+        schedule: RefreshSchedule,
+    },
+    StoragePolicyGet,
+    StoragePolicySet {
+        policy: StoragePolicy,
+    },
+    MaintenanceRun,
     CatalogSearch(SearchRequest),
     ToolInspect {
         reference: String,
@@ -86,8 +103,15 @@ impl RpcRequest {
             Self::Shutdown => "shutdown",
             Self::ServerAdd { .. } => "server_add",
             Self::ServerList => "server_list",
+            Self::ServerUpdate { .. } => "server_update",
             Self::ServerRemove { .. } => "server_remove",
             Self::ServerRefresh { .. } => "server_refresh",
+            Self::ServerStatus { .. } => "server_status",
+            Self::RefreshScheduleGet => "refresh_schedule_get",
+            Self::RefreshScheduleSet { .. } => "refresh_schedule_set",
+            Self::StoragePolicyGet => "storage_policy_get",
+            Self::StoragePolicySet { .. } => "storage_policy_set",
+            Self::MaintenanceRun => "maintenance_run",
             Self::CatalogSearch(_) => "catalog_search",
             Self::ToolInspect { .. } => "tool_inspect",
             Self::ToolCall { .. } => "tool_call",

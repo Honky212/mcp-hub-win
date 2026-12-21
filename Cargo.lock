@@ -939,7 +939,6 @@ name = "mcp-hub-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "fs2",
  "mcp-hub-core",
  "rpassword",
  "serde",
@@ -952,6 +951,7 @@ name = "mcp-hub-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "fs2",
  "futures",
  "globset",
  "keyring",
@@ -968,6 +968,7 @@ dependencies = [
  "toml",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -1007,6 +1008,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
+ "fs2",
  "mcp-hub-core",
  "mcp-hub-fixture",
  "rmcp",
@@ -1014,6 +1016,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

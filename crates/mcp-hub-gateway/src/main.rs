@@ -1,10 +1,9 @@
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use mcp_hub_core::{
     HubError, HubErrorCode, ItemKind, OutputBudget, RpcRequest, SearchRequest, default_data_root,
-    send_rpc,
+    ensure_daemon_running, send_rpc,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -232,60 +231,11 @@ async fn rpc_with_autostart(
     match send_rpc(data_root, request.clone()).await {
         Ok(value) => Ok(value),
         Err(error) if error.code() == HubErrorCode::DaemonUnavailable => {
-            start_daemon(data_root)?;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                if let Ok(value) = send_rpc(data_root, request.clone()).await {
-                    return Ok(value);
-                }
-                if Instant::now() >= deadline {
-                    return Err(HubError::new(
-                        HubErrorCode::DaemonTimeout,
-                        "daemon did not become ready within 10 seconds",
-                    ));
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+            ensure_daemon_running(data_root).await?;
+            send_rpc(data_root, request).await
         }
         Err(error) => Err(error),
     }
-}
-
-fn start_daemon(data_root: &std::path::Path) -> Result<(), HubError> {
-    std::fs::create_dir_all(data_root)?;
-    let daemon = std::env::var_os("MCP_HUB_DAEMON_BIN")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(|parent| parent.join("mcp-hubd.exe")))
-        })
-        .ok_or_else(|| {
-            HubError::new(
-                HubErrorCode::DaemonUnavailable,
-                "could not locate mcp-hubd.exe",
-            )
-        })?;
-    let mut command = std::process::Command::new(&daemon);
-    command
-        .arg("--data-root")
-        .arg(data_root)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command.spawn().map_err(|error| {
-        HubError::new(
-            HubErrorCode::DaemonUnavailable,
-            format!("starting daemon {}: {error}", daemon.display()),
-        )
-    })?;
-    Ok(())
 }
 
 #[tokio::main]

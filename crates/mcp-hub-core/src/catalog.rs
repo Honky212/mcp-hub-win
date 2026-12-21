@@ -162,6 +162,16 @@ fn skill_name_from_uri(uri: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerRefreshStatus {
+    pub server_id: String,
+    pub refreshed_at: String,
+    pub stale: bool,
+    pub last_error: Option<String>,
+    pub last_attempt_ms: Option<i64>,
+    pub consecutive_failures: u64,
+}
+
 #[derive(Clone)]
 pub struct CatalogStore {
     connection: Arc<Mutex<Connection>>,
@@ -199,7 +209,9 @@ impl CatalogStore {
                 server_id TEXT PRIMARY KEY,
                 refreshed_at TEXT NOT NULL,
                 stale INTEGER NOT NULL DEFAULT 0,
-                last_error TEXT
+                last_error TEXT,
+                last_attempt_ms INTEGER,
+                consecutive_failures INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS catalog_items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -225,6 +237,18 @@ impl CatalogStore {
                 value INTEGER NOT NULL DEFAULT 0
             );
             "#,
+        )?;
+        ensure_column(
+            &connection,
+            "servers",
+            "last_attempt_ms",
+            "ALTER TABLE servers ADD COLUMN last_attempt_ms INTEGER",
+        )?;
+        ensure_column(
+            &connection,
+            "servers",
+            "consecutive_failures",
+            "ALTER TABLE servers ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0",
         )?;
         Ok(())
     }
@@ -292,14 +316,27 @@ impl CatalogStore {
         }
         transaction.execute(
             r#"
-            INSERT INTO servers(server_id, refreshed_at, stale, last_error)
-            VALUES (?1, ?2, 0, NULL)
+            INSERT INTO servers(
+                server_id,
+                refreshed_at,
+                stale,
+                last_error,
+                last_attempt_ms,
+                consecutive_failures
+            )
+            VALUES (?1, ?2, 0, NULL, ?3, 0)
             ON CONFLICT(server_id) DO UPDATE SET
                 refreshed_at = excluded.refreshed_at,
                 stale = 0,
-                last_error = NULL
+                last_error = NULL,
+                last_attempt_ms = excluded.last_attempt_ms,
+                consecutive_failures = 0
             "#,
-            params![server_id, chrono::Utc::now().to_rfc3339()],
+            params![
+                server_id,
+                chrono::Utc::now().to_rfc3339(),
+                chrono::Utc::now().timestamp_millis()
+            ],
         )?;
         transaction.commit()?;
         Ok(())
@@ -307,13 +344,31 @@ impl CatalogStore {
 
     pub fn mark_server_failed(&self, server_id: &str, message: &str) -> HubResult<()> {
         let connection = self.connection.lock().expect("catalog mutex poisoned");
+        let message = message.chars().take(2_048).collect::<String>();
         connection.execute(
             r#"
-            INSERT INTO servers(server_id, refreshed_at, stale, last_error)
-            VALUES (?1, ?2, 1, ?3)
-            ON CONFLICT(server_id) DO UPDATE SET stale = 1, last_error = excluded.last_error
+            INSERT INTO servers(
+                server_id,
+                refreshed_at,
+                stale,
+                last_error,
+                last_attempt_ms,
+                consecutive_failures
+            )
+            VALUES (?1, ?2, 1, ?3, ?4, 1)
+            ON CONFLICT(server_id) DO UPDATE SET
+                refreshed_at = excluded.refreshed_at,
+                stale = 1,
+                last_error = excluded.last_error,
+                last_attempt_ms = excluded.last_attempt_ms,
+                consecutive_failures = servers.consecutive_failures + 1
             "#,
-            params![server_id, chrono::Utc::now().to_rfc3339(), message],
+            params![
+                server_id,
+                chrono::Utc::now().to_rfc3339(),
+                message,
+                chrono::Utc::now().timestamp_millis()
+            ],
         )?;
         Ok(())
     }
@@ -652,6 +707,37 @@ impl CatalogStore {
         Ok(count.max(0) as usize)
     }
 
+    pub fn server_status(&self, server_id: &str) -> HubResult<Option<ServerRefreshStatus>> {
+        let connection = self.connection.lock().expect("catalog mutex poisoned");
+        connection
+            .query_row(
+                r#"
+                SELECT
+                    server_id,
+                    refreshed_at,
+                    stale,
+                    last_error,
+                    last_attempt_ms,
+                    consecutive_failures
+                FROM servers
+                WHERE server_id = ?1
+                "#,
+                [server_id],
+                |row| {
+                    Ok(ServerRefreshStatus {
+                        server_id: row.get(0)?,
+                        refreshed_at: row.get(1)?,
+                        stale: row.get::<_, i64>(2)? != 0,
+                        last_error: row.get(3)?,
+                        last_attempt_ms: row.get(4)?,
+                        consecutive_failures: row.get::<_, i64>(5)?.max(0) as u64,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn item_count(&self, kind: ItemKind) -> HubResult<u64> {
         let connection = self.connection.lock().expect("catalog mutex poisoned");
         let count: i64 = connection.query_row(
@@ -692,6 +778,22 @@ fn insert_item<T: serde::Serialize>(
         "INSERT INTO catalog_fts(rowid, name, description) VALUES (?1, ?2, ?3)",
         params![id, name, description],
     )?;
+    Ok(())
+}
+
+fn ensure_column(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    migration: &str,
+) -> HubResult<()> {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    if !columns.contains(column) {
+        connection.execute_batch(migration)?;
+    }
     Ok(())
 }
 
@@ -757,6 +859,30 @@ mod tests {
             resources: Vec::new(),
             skills: Vec::new(),
         }
+    }
+
+    #[test]
+    fn refresh_failures_are_counted_and_success_resets_backoff_state() {
+        let store = CatalogStore::open_in_memory().unwrap();
+        store.replace_server_snapshot("docs", &snapshot()).unwrap();
+        store
+            .mark_server_failed("docs", "remote unavailable")
+            .unwrap();
+        store
+            .mark_server_failed("docs", "still unavailable")
+            .unwrap();
+
+        let failed = store.server_status("docs").unwrap().unwrap();
+        assert!(failed.stale);
+        assert_eq!(failed.consecutive_failures, 2);
+        assert_eq!(failed.last_error.as_deref(), Some("still unavailable"));
+        assert!(failed.last_attempt_ms.is_some());
+
+        store.replace_server_snapshot("docs", &snapshot()).unwrap();
+        let recovered = store.server_status("docs").unwrap().unwrap();
+        assert!(!recovered.stale);
+        assert_eq!(recovered.consecutive_failures, 0);
+        assert_eq!(recovered.last_error, None);
     }
 
     #[test]

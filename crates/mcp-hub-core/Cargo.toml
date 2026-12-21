@@ -8,6 +8,7 @@ description = "Core domain, catalog, policy, and invocation services for mcp-hub
 
 [dependencies]
 chrono.workspace = true
+fs2.workspace = true
 futures.workspace = true
 globset.workspace = true
 keyring.workspace = true
@@ -32,3 +33,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

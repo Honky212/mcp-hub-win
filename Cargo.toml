@@ -49,6 +49,13 @@ tokio = { version = "1.48", features = [
 toml = "0.9"
 url = "2.5"
 uuid = { version = "1.18", features = ["v4"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
 zeroize = { version = "1.8", features = ["derive"] }
 
 [profile.release]

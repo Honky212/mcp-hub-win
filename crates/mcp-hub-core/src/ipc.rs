@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -32,6 +33,117 @@ pub fn pipe_name(data_root: &Path) -> String {
 pub async fn send_rpc(data_root: &Path, request: RpcRequest) -> HubResult<serde_json::Value> {
     let envelope = RpcRequestEnvelope::new(Uuid::new_v4().to_string(), request);
     send_envelope(&pipe_name(data_root), envelope).await
+}
+
+pub async fn ensure_daemon_running(data_root: &Path) -> HubResult<()> {
+    ensure_daemon_running_inner(data_root, None).await
+}
+
+pub async fn ensure_daemon_running_with_binary(data_root: &Path, binary: &Path) -> HubResult<()> {
+    ensure_daemon_running_inner(data_root, Some(binary)).await
+}
+
+async fn ensure_daemon_running_inner(data_root: &Path, binary: Option<&Path>) -> HubResult<()> {
+    #[cfg(windows)]
+    {
+        use fs2::FileExt;
+
+        std::fs::create_dir_all(data_root)?;
+        let lock_path = data_root.join("daemon.start.lock");
+        let lock = tokio::task::spawn_blocking(move || -> HubResult<std::fs::File> {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)?;
+            file.lock_exclusive()?;
+            Ok(file)
+        })
+        .await
+        .map_err(|error| {
+            HubError::new(
+                HubErrorCode::DaemonUnavailable,
+                format!("waiting for daemon start lock: {error}"),
+            )
+        })??;
+
+        if send_rpc(data_root, RpcRequest::Ping).await.is_ok() {
+            drop(lock);
+            return Ok(());
+        }
+        spawn_daemon(data_root, binary)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if send_rpc(data_root, RpcRequest::Ping).await.is_ok() {
+                drop(lock);
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                drop(lock);
+                return Err(HubError::new(
+                    HubErrorCode::DaemonTimeout,
+                    "daemon did not become ready within 10 seconds",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = data_root;
+        let _ = binary;
+        Err(HubError::new(
+            HubErrorCode::NotSupported,
+            "mcp-hub daemon autostart is supported on Windows only",
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn spawn_daemon(data_root: &Path, binary: Option<&Path>) -> HubResult<()> {
+    let daemon = binary
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("MCP_HUB_DAEMON_BIN").map(std::path::PathBuf::from))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(|parent| parent.join("mcp-hubd.exe")))
+        })
+        .ok_or_else(|| {
+            HubError::new(
+                HubErrorCode::DaemonUnavailable,
+                "could not locate mcp-hubd.exe",
+            )
+        })?;
+    if !daemon.is_file() {
+        return Err(HubError::new(
+            HubErrorCode::DaemonUnavailable,
+            format!(
+                "daemon binary not found at {}; build the workspace or set MCP_HUB_DAEMON_BIN",
+                daemon.display()
+            ),
+        ));
+    }
+    let mut command = std::process::Command::new(&daemon);
+    command
+        .arg("--data-root")
+        .arg(data_root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.spawn().map_err(|error| {
+        HubError::new(
+            HubErrorCode::DaemonUnavailable,
+            format!("starting daemon {}: {error}", daemon.display()),
+        )
+    })?;
+    Ok(())
 }
 
 #[cfg(windows)]
