@@ -106,6 +106,12 @@ impl AppState {
                     .and_then(|selection| self.profile_store.disable(&profile, &selection));
                 (reply(result), false)
             }
+            RpcRequest::SkillInspect { skill } => {
+                let result = skill
+                    .parse()
+                    .and_then(|selection| self.catalog.skill_by_selection(&selection));
+                (reply(result), false)
+            }
             RpcRequest::SkillProfileList => (reply(self.profile_store.load()), false),
             RpcRequest::SkillExport {
                 profile,

@@ -289,7 +289,7 @@ fn preview(body: &[u8]) -> std::borrow::Cow<'_, str> {
     if body.is_empty() {
         return "<empty>".into();
     }
-    String::from_utf8_lossy(&body[..body.len().min(256)]).into()
+    String::from_utf8_lossy(&body[..body.len().min(256)])
 }
 
 async fn bounded_body(mut response: Response, limit: usize) -> Result<Vec<u8>, HttpError> {

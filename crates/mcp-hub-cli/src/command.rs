@@ -127,6 +127,11 @@ pub enum SkillsCommand {
         #[arg(long)]
         pin: Option<String>,
     },
+    Inspect {
+        skill: String,
+        #[arg(long)]
+        server: Option<String>,
+    },
     Export {
         #[arg(long)]
         profile: String,

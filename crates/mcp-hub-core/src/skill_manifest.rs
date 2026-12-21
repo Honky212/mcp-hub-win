@@ -140,7 +140,7 @@ pub(crate) fn apply_directory_entries(
             .map(|file| (file.uri.clone(), file))
             .collect::<HashMap<_, _>>();
         for (directory, entries) in directories {
-            if directory != root && !directory.starts_with(&format!("{prefix}")) {
+            if directory != root && !directory.starts_with(prefix.as_str()) {
                 continue;
             }
             for entry in entries {

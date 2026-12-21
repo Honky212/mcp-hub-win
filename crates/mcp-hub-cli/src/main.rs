@@ -162,6 +162,10 @@ async fn run() -> Result<(), HubError> {
                     .await?,
                 )
             }
+            SkillsCommand::Inspect { skill, server } => {
+                let skill = skill_selection_string(skill, server, None)?;
+                print_value(auto_rpc(&data_root, RpcRequest::SkillInspect { skill }).await?)
+            }
             SkillsCommand::Export {
                 profile,
                 destination,
