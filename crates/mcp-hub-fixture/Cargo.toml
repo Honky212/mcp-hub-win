@@ -27,3 +27,4 @@ zeroize.workspace = true
 
 [dev-dependencies]
 mcp-hub-core = { path = "../mcp-hub-core" }
+tempfile.workspace = true

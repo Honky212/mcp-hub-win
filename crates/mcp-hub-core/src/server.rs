@@ -6,10 +6,11 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResult, PaginatedRequestParams, ReadResourceRequestParams,
     ReadResourceResult,
 };
-use rmcp::service::{RoleClient, RunningService};
+use rmcp::service::{ClientInitializeError, RoleClient, RunningService, ServiceError};
 use rmcp::transport::TokioChildProcess;
 use rmcp::transport::streamable_http_client::{
-    StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
+    AuthRequiredError, InsufficientScopeError, StreamableHttpClientTransport,
+    StreamableHttpClientTransportConfig, StreamableHttpError,
 };
 use serde_json::Value;
 use tokio::process::Command;
@@ -286,9 +287,129 @@ async fn connect(config: &ServerConfig, bearer_token: Option<&str>) -> HubResult
     Ok(ConnectedServer { server_id, service })
 }
 
-fn map_service_error(server_id: &str, error: impl std::fmt::Display) -> HubError {
+fn map_service_error(server_id: &str, error: impl std::error::Error + 'static) -> HubError {
+    let error_ref = &error as &(dyn std::error::Error + 'static);
+    if let Some(initialization) = error_ref.downcast_ref::<ClientInitializeError>()
+        && let Some(error) = classify_initialization(server_id, initialization)
+    {
+        return error;
+    }
+    if let Some(service) = error_ref.downcast_ref::<ServiceError>()
+        && let ServiceError::TransportSend(transport) = service
+        && let Some(error) = classify_dynamic_transport(server_id, transport.error.as_ref())
+    {
+        return error;
+    }
+
+    let mut current = Some(error_ref);
+    while let Some(source) = current {
+        if let Some(error) = classify_transport_error(server_id, source) {
+            return error;
+        }
+        current = source.source();
+    }
+
     HubError::new(
         HubErrorCode::ServerUnavailable,
         format!("server {server_id}: {error}"),
     )
+}
+
+fn classify_initialization(server_id: &str, error: &ClientInitializeError) -> Option<HubError> {
+    match error {
+        ClientInitializeError::TransportError { error, .. } => {
+            classify_dynamic_transport(server_id, error.error.as_ref())
+        }
+        ClientInitializeError::LegacyFallbackFailed { discover, fallback } => {
+            classify_initialization(server_id, fallback)
+                .or_else(|| classify_initialization(server_id, discover))
+        }
+        _ => None,
+    }
+}
+
+fn classify_dynamic_transport(
+    server_id: &str,
+    error: &(dyn std::error::Error + 'static),
+) -> Option<HubError> {
+    if let Some(error) = classify_transport_error(server_id, error) {
+        return Some(error);
+    }
+    let mut current = error.source();
+    while let Some(source) = current {
+        if let Some(error) = classify_transport_error(server_id, source) {
+            return Some(error);
+        }
+        current = source.source();
+    }
+    None
+}
+
+fn classify_transport_error(
+    server_id: &str,
+    error: &(dyn std::error::Error + 'static),
+) -> Option<HubError> {
+    if let Some(http) = error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+        return classify_streamable_http(server_id, http);
+    }
+    if error.downcast_ref::<AuthRequiredError>().is_some() {
+        return Some(authentication_required(server_id));
+    }
+    if let Some(scope) = error.downcast_ref::<InsufficientScopeError>() {
+        return Some(insufficient_scope(server_id, scope));
+    }
+
+    let message = error.to_string();
+    if message == "Auth required" || message.starts_with("authorization required:") {
+        return Some(authentication_required(server_id));
+    }
+    if message == "Insufficient scope" || message.starts_with("insufficient scope:") {
+        return Some(HubError::new(
+            HubErrorCode::InsufficientScope,
+            format!("server {server_id} credential lacks the required scope"),
+        ));
+    }
+    if message == "Session expired (HTTP 404)" {
+        return Some(HubError::new(
+            HubErrorCode::RemoteSessionExpired,
+            format!("server {server_id} MCP session expired"),
+        ));
+    }
+    None
+}
+
+fn classify_streamable_http(
+    server_id: &str,
+    error: &StreamableHttpError<reqwest::Error>,
+) -> Option<HubError> {
+    match error {
+        StreamableHttpError::AuthRequired(_) => Some(authentication_required(server_id)),
+        StreamableHttpError::InsufficientScope(scope) => Some(insufficient_scope(server_id, scope)),
+        StreamableHttpError::SessionExpired => Some(HubError::new(
+            HubErrorCode::RemoteSessionExpired,
+            format!("server {server_id} MCP session expired"),
+        )),
+        _ => None,
+    }
+}
+
+fn authentication_required(server_id: &str) -> HubError {
+    HubError::new(
+        HubErrorCode::AuthenticationRequired,
+        format!("server {server_id} requires authentication"),
+    )
+}
+
+fn insufficient_scope(server_id: &str, scope: &InsufficientScopeError) -> HubError {
+    let required_scope = scope
+        .required_scope
+        .as_deref()
+        .filter(|scope| scope.len() <= 256);
+    HubError::new(
+        HubErrorCode::InsufficientScope,
+        format!("server {server_id} credential lacks the required scope"),
+    )
+    .with_details(serde_json::json!({
+        "required_scope": required_scope
+    }))
 }
