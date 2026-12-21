@@ -529,3 +529,127 @@ fn single_resource_bytes(contents: &[ResourceContents]) -> HubResult<Vec<u8>> {
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use mcp_hub_core::{Config, MemorySecretStore, RpcRequest, SecretStore};
+
+    use super::*;
+
+    const SENTINEL: &str = "mcp-hub-sentinel-leak-check-7f6c";
+
+    #[tokio::test]
+    async fn credential_injection_does_not_leak_to_daemon_files() {
+        let daemon_root = tempfile::tempdir().unwrap();
+        let fixture_root = tempfile::tempdir().unwrap();
+        let request_log = fixture_root.path().join("requests.log");
+        let fixture = mcp_hub_fixture::spawn_http(
+            mcp_hub_fixture::Fixture::new("http-fixture", 3).with_request_log(&request_log),
+            SENTINEL,
+            "127.0.0.1:0".parse().unwrap(),
+            mcp_hub_fixture::HttpAuthMode::Validate,
+            false,
+        )
+        .await
+        .unwrap();
+
+        let secrets = Arc::new(MemorySecretStore::default());
+        secrets.set("mcp-hub/test-http", SENTINEL).unwrap();
+        let state = AppState::open_with_secrets(daemon_root.path(), secrets).unwrap();
+        let config = ServerConfig::Http {
+            id: "http-fixture".into(),
+            url: fixture.endpoint().into(),
+            credential_ref: Some("mcp-hub/test-http".into()),
+            enabled: true,
+            timeout_ms: 5_000,
+            allow_insecure_localhost: true,
+        };
+        let mut config_file = Config::default();
+        config_file.upsert_server(config).unwrap();
+        state.config_store.save(&config_file).unwrap();
+
+        let (refresh_reply, _) = state
+            .handle(RpcRequest::ServerRefresh {
+                server_id: "http-fixture".into(),
+            })
+            .await;
+        assert!(refresh_reply.error.is_none(), "{:?}", refresh_reply.error);
+        assert_eq!(refresh_reply.result.unwrap()["tools"], 3);
+
+        let (search_reply, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_search".into(),
+                arguments: json!({"query": "guide"}),
+                approved: true,
+                budget: None,
+            })
+            .await;
+        assert!(search_reply.error.is_none(), "{:?}", search_reply.error);
+        assert_eq!(
+            search_reply.result.unwrap()["preview"]["matches"][0],
+            "fixture://guide/start"
+        );
+
+        let (large_reply, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_large".into(),
+                arguments: json!({"items": 20_000}),
+                approved: true,
+                budget: Some(OutputBudget {
+                    max_bytes: 1_024,
+                    max_items: 2,
+                }),
+            })
+            .await;
+        assert!(large_reply.error.is_none(), "{:?}", large_reply.error);
+        assert_eq!(large_reply.result.unwrap()["truncated"], true);
+        assert!(
+            daemon_root
+                .path()
+                .join("cache")
+                .join("results")
+                .read_dir()
+                .unwrap()
+                .next()
+                .is_some()
+        );
+
+        drop(state);
+        fixture.stop().await.unwrap();
+
+        let log = std::fs::read_to_string(&request_log).unwrap();
+        assert!(log.contains("http:authorized"));
+        assert!(log.contains("tools/list"));
+        assert!(log.contains("tools/call:fixture_search"));
+        assert!(!log.contains(SENTINEL));
+
+        for file in files_under(daemon_root.path()) {
+            let bytes = std::fs::read(&file).unwrap();
+            assert!(
+                !bytes
+                    .windows(SENTINEL.len())
+                    .any(|window| window == SENTINEL.as_bytes()),
+                "sentinel leaked into {}",
+                file.display()
+            );
+        }
+    }
+
+    fn files_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+}

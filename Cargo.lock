@@ -1005,9 +1005,11 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "mcp-hub-core",
+ "mcp-hub-fixture",
  "rmcp",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
