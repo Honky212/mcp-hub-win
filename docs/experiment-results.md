@@ -21,7 +21,7 @@
 
 | Hypothesis | Result | Evidence |
 | --- | --- | --- |
-| H1: bounded gateway schema | pass | Gateway contract test and the 100-tool smoke run both list exactly four tools |
+| H1: bounded gateway schema | pass | Gateway contract test lists exactly four tools while the catalog smoke discovers 100 upstream tools |
 | H2: local discovery | pass | 0 upstream fixture requests occurred during search and inspect |
 | H3: bounded large output | pass | 20,000-item result produced a 396-byte visible preview and a saved full result |
 | H4: side-effect gate | pass | Confirm failed before upstream, allow executed once, explicit deny failed even with approval |
