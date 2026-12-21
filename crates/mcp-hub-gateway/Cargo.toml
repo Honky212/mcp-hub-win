@@ -1,0 +1,22 @@
+[package]
+name = "mcp-hub-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Single MCP gateway exposing four lazy mcp-hub tools"
+
+[[bin]]
+name = "mcp-hub-gateway"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+mcp-hub-core = { path = "../mcp-hub-core" }
+rmcp = { workspace = true, features = ["server", "transport-async-rw", "transport-io"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }

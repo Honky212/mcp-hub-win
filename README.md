@@ -1,0 +1,150 @@
+# mcp-hub-win
+
+`mcp-hub-win` is a Windows-native experimental broker for MCP servers, tools, resources, and MCP Skills. It is an alternative to projecting MCP into a Linux FUSE mount: a small per-user daemon keeps the upstream catalog local, while the CLI and one four-tool MCP gateway expose only what an agent asks for.
+
+> v0.1 is an experiment. Do not expose the daemon over a network and do not connect untrusted MCP servers.
+
+## What it provides
+
+- `mcp-hub`: PowerShell-friendly CLI and progressive discovery.
+- `mcp-hubd`: per-user daemon with a named-pipe RPC endpoint.
+- `mcp-hub-gateway`: one stdio MCP server that always exposes exactly:
+  - `hub_search`
+  - `hub_inspect`
+  - `hub_call`
+  - `hub_read`
+- `mcp-hub-fixture`: deterministic MCP server used by tests and the smoke experiment.
+
+Search and inspect operate on a local SQLite FTS5 catalog. Tool calls pass through an explicit policy before reaching an upstream server. Model-visible results default to 16 KiB and 20 array items; complete results are cached locally when truncation occurs.
+
+## Build
+
+Prerequisites:
+
+- Windows 10 22H2 or Windows 11 x64
+- Stable Rust with Cargo
+- Visual Studio Build Tools with the MSVC x64 compiler and a Windows 10/11 SDK
+
+```powershell
+cargo build --workspace --locked --release
+```
+
+The main binaries are written to `target\release`.
+
+## Try the deterministic demo
+
+```powershell
+$root = Join-Path $env:TEMP "mcp-hub-demo"
+$env:MCP_HUB_DATA_ROOT = $root
+$env:MCP_HUB_DAEMON_BIN = "$PWD\target\release\mcp-hubd.exe"
+
+.\target\release\mcp-hub.exe server add fixture `
+  --stdio --timeout-ms 10000 -- `
+  "$PWD\target\release\mcp-hub-fixture.exe" `
+  --server-id fixture --tool-count 100
+
+.\target\release\mcp-hub.exe server refresh fixture
+.\target\release\mcp-hub.exe search "deterministic" --tools --limit 5
+.\target\release\mcp-hub.exe inspect fixture/fixture_large
+.\target\release\mcp-hub.exe call fixture/fixture_large `
+  --arguments '{\"items\":20000}' --max-bytes 4096 --max-items 3
+
+.\target\release\mcp-hub.exe daemon stop
+```
+
+The daemon starts on demand. Without `MCP_HUB_DATA_ROOT`, state lives under `%LOCALAPPDATA%\mcp-hub`.
+
+## Add an MCP server
+
+### stdio
+
+```powershell
+mcp-hub server add local `
+  --stdio --timeout-ms 10000 -- `
+  C:\Tools\local-mcp.exe --stdio
+
+mcp-hub server refresh local
+```
+
+The child process receives a deliberately small environment allowlist plus variables stored in its configuration. It never inherits the daemon's complete environment.
+
+### Streamable HTTP
+
+```powershell
+mcp-hub server add docs `
+  --url https://developers.openai.com/mcp `
+  --credential-ref mcp-hub/docs
+
+mcp-hub auth set mcp-hub/docs
+mcp-hub server refresh docs
+```
+
+`auth set` reads the token without echo and stores it in Windows Credential Manager. Tokens are not accepted as command-line values.
+
+## Progressive tool use
+
+```powershell
+mcp-hub search "OpenAPI" --tools
+mcp-hub inspect docs/search_openai_docs
+mcp-hub call docs/search_openai_docs `
+  --arguments '{\"query\":\"Responses API\",\"limit\":3}'
+```
+
+The model never needs the complete upstream catalog. It searches compact references, inspects one schema, and invokes one tool.
+
+New policies default to `confirm`. A terminal call can ask for confirmation. Non-interactive callers must explicitly grant an allow rule:
+
+```powershell
+mcp-hub policy set docs/search_openai_docs allow
+mcp-hub policy set "docs/delete_*" deny
+```
+
+Tool annotations such as `readOnlyHint` are displayed as untrusted hints and do not authorize execution.
+
+## Use the single MCP gateway
+
+Register this command as one stdio MCP server in an MCP-capable client:
+
+```text
+target\release\mcp-hub-gateway.exe
+```
+
+The gateway definition stays four tools regardless of how many upstream tools are cataloged. `hub_call` cannot grant approval; a call requiring confirmation returns an error until a user changes policy through the CLI.
+
+## Resources and Skills
+
+```powershell
+mcp-hub read fixture/fixture://guide/start --max-bytes 8192
+
+mcp-hub skills enable work fixture-demo
+mcp-hub skills profiles
+mcp-hub skills export --profile work --destination C:\AgentSkills\work
+```
+
+Skill export uses regular managed copies and a `.mcp-hub-manifest.json` file. A later export removes stale files it previously owned and preserves unrelated files.
+
+## Experiment and verification
+
+```powershell
+cargo fmt --all -- --check
+cargo test --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\smoke.ps1
+```
+
+The smoke script creates an isolated temporary data root, catalogs 100 fixture tools, checks progressive discovery, output truncation, confirm/allow/deny policies, skill export, diagnostics, and statistics.
+
+## Current limitations
+
+- No WinFsp, ProjFS, filesystem mount, tray UI, GUI, installer, or service.
+- No interactive OAuth, sampling, elicitation, or MCP prompt forwarding.
+- MCP Skills support in v0.1 covers `skill://.../SKILL.md` resource-backed skills.
+- Search and inspect require a prior successful server refresh.
+- The daemon and gateway communicate on Windows only.
+- Byte measurements are not model-specific token counts.
+
+See `docs/architecture.md` and `docs/security-model.md` for implementation and trust boundaries.
+
+## License
+
+Apache License 2.0. See `LICENSE`.
