@@ -5,12 +5,12 @@ use sha2::{Digest, Sha256};
 
 use crate::Fixture;
 
-pub(crate) const SKILLS_EXTENSION: &str =
-    "io.modelcontextprotocol/skills";
+pub(crate) const SKILLS_EXTENSION: &str = "io.modelcontextprotocol/skills";
 
 const DEMO_SKILL: &str = "---\nname: fixture-demo\ndescription: Deterministic fixture skill\n---\n\n# Fixture Skill\nUse references/guide.txt.\n";
 const DEMO_GUIDE: &str = "Deterministic guide for the fixture skill.\n";
-const LIVE_SKILL: &str = "---\nname: fixture-live\ndescription: Dynamic fixture skill\n---\n\n# Live Fixture Skill\n";
+const LIVE_SKILL: &str =
+    "---\nname: fixture-live\ndescription: Dynamic fixture skill\n---\n\n# Live Fixture Skill\n";
 const LIVE_NOTES: &str = "Dynamic notes for the live skill.\n";
 const LIVE_TODAY: &str = "Today's dynamic reference.\n";
 
@@ -45,15 +45,9 @@ pub(crate) fn handle(
 fn list_skills(fixture: &Fixture, params: &Value) -> Value {
     match params.get("cursor").and_then(Value::as_str) {
         None => {
-            let mut demo_files = vec![manifest_file(
-                "skill://fixture-demo/SKILL.md",
-                DEMO_SKILL,
-            )];
+            let mut demo_files = vec![manifest_file("skill://fixture-demo/SKILL.md", DEMO_SKILL)];
             if fixture.skill_conflict() {
-                let mut conflicting = manifest_file(
-                    "skill://fixture-demo/SKILL.md",
-                    DEMO_SKILL,
-                );
+                let mut conflicting = manifest_file("skill://fixture-demo/SKILL.md", DEMO_SKILL);
                 conflicting["digest"] = json!(format!("sha256:{}", "0".repeat(64)));
                 demo_files.push(conflicting);
             } else {

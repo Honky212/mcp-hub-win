@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    CustomRequest, CustomResult, ExtensionCapabilities, ListResourcesResult, ListToolsResult,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
+    CustomResult, ExtensionCapabilities, Implementation, ListResourcesResult, ListToolsResult,
     PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
     Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool,
 };
@@ -166,9 +166,10 @@ impl ServerHandler for Fixture {
     ) -> impl Future<Output = Result<ReadResourceResponse, rmcp::ErrorData>> + Send + '_ {
         self.record("resources/read");
         if let Some(text) = skills::resource_text(&request.uri) {
-            return std::future::ready(Ok(ReadResourceResult::new(vec![
-                ResourceContents::text(text, request.uri),
-            ])
+            return std::future::ready(Ok(ReadResourceResult::new(vec![ResourceContents::text(
+                text,
+                request.uri,
+            )])
             .into()));
         }
         let response = match request.uri.as_str() {
@@ -247,8 +248,7 @@ impl ServerHandler for Fixture {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<CustomResult, rmcp::ErrorData>> + Send + '_ {
         self.record(&format!("custom:{}", request.method));
-        let response = skills::handle(self, &request.method, request.params)
-            .map(CustomResult);
+        let response = skills::handle(self, &request.method, request.params).map(CustomResult);
         std::future::ready(response)
     }
 }
