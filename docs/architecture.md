@@ -35,6 +35,12 @@ The daemon scheduler checks every 250 ms for servers whose next refresh is due. 
 
 Once per minute, maintenance removes expired or over-quota result cache files and stale temporary files. Log writes happen before maintenance and enforce size-based rotation independently. `doctor` and `server status` report schedule, storage policy, last error, failure count, staleness, and next attempt without contacting an upstream server.
 
+## Client integration
+
+Clients launch `mcp-hub-gateway.exe` as a stdio MCP server and never open the daemon database directly. Codex configuration uses `[mcp_servers]`; DeepSeek Harness Web integrates the Gateway as one `servers.hub` entry under its existing `dsh-mcp-manager`. `mcp-hub client inspect` reads these surfaces and emits a reviewable snippet without writing client configuration.
+
+Workflow-4 benchmarks distinguish three layers: canonical MCP definition bytes, DeepSeek Harness provider-reported usage, and the Harness token-meter context breakdown. They are intentionally never collapsed into a single "token" number.
+
 ## Invocation
 
 1. Resolve `server/tool` to its stored schema and annotation hint.

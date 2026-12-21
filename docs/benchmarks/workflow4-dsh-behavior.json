@@ -1,0 +1,89 @@
+{
+  "model": "deepseek-flash",
+  "sample_size_per_scenario": 1,
+  "provider_usage_note": "Totals are summed from DeepSeek Harness provider-reported request usage.",
+  "summary": {
+    "scenarios": 5,
+    "successful_tasks": 5,
+    "task_success_rate": 1.0,
+    "upstream_tool_calls": 10,
+    "correct_upstream_tool_calls": 10,
+    "wrong_tool_calls": 0,
+    "tool_selection_error_rate": 0.0,
+    "recoverable_search_quality_errors": 1,
+    "skill_meta_tool_loads": 1,
+    "statistical_confidence": "not estimated from one sample per scenario"
+  },
+  "scenarios": [
+    {
+      "name": "named_tool_direct_100",
+      "session_id": "session-bf8c0289-56f8-4d0b-a863-bd9361afe7ec",
+      "tool_calls": ["mcp__direct__fixture_search"],
+      "correct_tool_calls": 1,
+      "wrong_tool_calls": 0,
+      "task_success": true,
+      "provider_total_tokens": 34286,
+      "context_tools_tokens": 10690,
+      "context_pressure_tokens": 17149
+    },
+    {
+      "name": "named_tool_gateway_4",
+      "session_id": "session-06ed08d1-d2b7-4217-a799-e28eda68aa45",
+      "tool_calls": ["mcp__hub__hub_search"],
+      "correct_tool_calls": 1,
+      "wrong_tool_calls": 0,
+      "task_success": true,
+      "provider_total_tokens": 23905,
+      "context_tools_tokens": 5927,
+      "context_pressure_tokens": 12018
+    },
+    {
+      "name": "semantic_direct_100",
+      "session_id": "session-8554107e-4d61-4bc0-ab14-be1d514ff2a2",
+      "tool_calls": ["mcp__direct__fixture_search"],
+      "correct_tool_calls": 1,
+      "wrong_tool_calls": 0,
+      "task_success": true,
+      "provider_total_tokens": 34171,
+      "context_tools_tokens": 10690,
+      "context_pressure_tokens": 17099
+    },
+    {
+      "name": "semantic_gateway_4_without_dispatcher",
+      "session_id": "session-1502391c-9cd6-4c51-a1de-d9460b8eba08",
+      "tool_calls": [
+        "mcp__hub__hub_search",
+        "mcp__hub__hub_search",
+        "mcp__hub__hub_inspect",
+        "mcp__hub__hub_call"
+      ],
+      "correct_tool_calls": 4,
+      "wrong_tool_calls": 0,
+      "task_success": true,
+      "search_retries": 1,
+      "provider_total_tokens": 60729,
+      "context_tools_tokens": 5927,
+      "context_pressure_tokens": 12451
+    },
+    {
+      "name": "semantic_gateway_4_with_dispatcher",
+      "session_id": "session-a0f4b451-c775-421a-8268-af4c84622b0b",
+      "tool_calls": [
+        "skill",
+        "mcp__hub__hub_search",
+        "mcp__hub__hub_inspect",
+        "mcp__hub__hub_call"
+      ],
+      "correct_tool_calls": 3,
+      "wrong_tool_calls": 0,
+      "task_success": true,
+      "search_retries": 0,
+      "skill_loads": 1,
+      "skill_source": ".agents/skills/mcp-hub-dispatcher",
+      "skill_scope": "project-local only; not installed under DSH home or shared user agents home",
+      "provider_total_tokens": 63204,
+      "context_tools_tokens": 5927,
+      "context_pressure_tokens": 13107
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+mod client;
 mod command;
 
 use std::path::Path;
@@ -5,8 +6,9 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use command::{
-    AuthCommand, Cli, Command, DaemonCommand, DecisionArg, MaintenanceCommand, PolicyCommand,
-    ScheduleCommand, ServerAddArgs, ServerCommand, ServerUpdateArgs, SkillsCommand, StorageCommand,
+    AuthCommand, Cli, ClientCommand, Command, DaemonCommand, DecisionArg, MaintenanceCommand,
+    PolicyCommand, ScheduleCommand, ServerAddArgs, ServerCommand, ServerUpdateArgs, SkillsCommand,
+    StorageCommand,
 };
 use mcp_hub_core::{
     EffectDecision, HubError, HubErrorCode, ItemKind, OutputBudget, RefreshSchedule, RpcRequest,
@@ -210,6 +212,13 @@ async fn run() -> Result<(), HubError> {
         Command::Maintenance {
             command: MaintenanceCommand::Run,
         } => print_value(auto_rpc(&data_root, RpcRequest::MaintenanceRun).await?),
+        Command::Client { command } => match command {
+            ClientCommand::Inspect {
+                client,
+                profile,
+                project,
+            } => print_value(client::inspect(client, &profile, project.as_deref())?),
+        },
     }
 }
 

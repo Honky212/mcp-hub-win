@@ -1,0 +1,11 @@
+- id: mcp-manager
+  config:
+    servers:
+      hub:
+        transport: stdio
+        command: 'C:\Tools\mcp-hub\mcp-hub-gateway.exe'
+        args: []
+        cwd: 'C:\Tools\mcp-hub'
+        enabled: true
+        startupTimeoutMs: 30000
+        toolCallTimeoutMs: 120000

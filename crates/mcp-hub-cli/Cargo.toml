@@ -16,4 +16,8 @@ mcp-hub-core = { path = "../mcp-hub-core" }
 rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

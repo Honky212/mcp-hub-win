@@ -1,0 +1,239 @@
+{
+    "generated_at":  "2026-12-21T15:59:39.7035342Z",
+    "provider":  "deepseek",
+    "model":  "deepseek-flash",
+    "credential_reference":  "CC_SWITCH_DSH_DEEPSEEK",
+    "note":  "Provider usage is reported by DeepSeek Harness. Definition bytes and context breakdown are separate measurements.",
+    "gateway":  {
+                    "definitions":  {
+                                        "toolCount":  4,
+                                        "toolDefinitionBytes":  1381,
+                                        "serverInstructionsBytes":  0,
+                                        "combinedMcpDefinitionBytes":  1381,
+                                        "toolNames":  [
+                                                          "hub_search",
+                                                          "hub_inspect",
+                                                          "hub_call",
+                                                          "hub_read"
+                                                      ]
+                                    },
+                    "run":  {
+                                "session_id":  "session-06ed08d1-d2b7-4217-a799-e28eda68aa45",
+                                "first_request_usage":  {
+                                                            "inputTokens":  2049,
+                                                            "outputTokens":  78,
+                                                            "totalTokens":  11855,
+                                                            "cacheReadTokens":  9728
+                                                        },
+                                "last_request_usage":  {
+                                                           "inputTokens":  242,
+                                                           "outputTokens":  32,
+                                                           "totalTokens":  12050,
+                                                           "cacheReadTokens":  11776
+                                                       },
+                                "provider_turn_totals":  {
+                                                             "inputTokens":  2291,
+                                                             "outputTokens":  110,
+                                                             "totalTokens":  23905,
+                                                             "cacheReadTokens":  21504
+                                                         },
+                                "context":  {
+                                                "context_breakdown":  {
+                                                                          "systemTokens":  847,
+                                                                          "toolsTokens":  5927,
+                                                                          "messageTokens":  4492
+                                                                      },
+                                                "context_pressure":  {
+                                                                         "surfaceTokens":  5339,
+                                                                         "contextWindow":  1000000,
+                                                                         "pressureTokens":  12018,
+                                                                         "sampledSurfaceTokens":  5312
+                                                                     }
+                                            },
+                                "behavior":  {
+                                                 "expected_tool":  "mcp__hub__hub_search",
+                                                 "calls":  [
+                                                               {
+                                                                   "tool":  "mcp__hub__hub_search",
+                                                                   "arguments":  {
+                                                                                     "query":  "fixture",
+                                                                                     "kinds":  [
+                                                                                                   "tool"
+                                                                                               ],
+                                                                                     "limit":  3
+                                                                                 }
+                                                               }
+                                                           ],
+                                                 "correct_calls":  1,
+                                                 "wrong_calls":  0,
+                                                 "extra_calls":  0,
+                                                 "selection_error":  false
+                                             }
+                            }
+                },
+    "direct":  {
+                   "definitions":  {
+                                       "toolCount":  100,
+                                       "toolDefinitionBytes":  22893,
+                                       "serverInstructionsBytes":  0,
+                                       "combinedMcpDefinitionBytes":  22893,
+                                       "toolNames":  [
+                                                         "fixture_search",
+                                                         "fixture_write",
+                                                         "fixture_large",
+                                                         "fixture_tool_003",
+                                                         "fixture_tool_004",
+                                                         "fixture_tool_005",
+                                                         "fixture_tool_006",
+                                                         "fixture_tool_007",
+                                                         "fixture_tool_008",
+                                                         "fixture_tool_009",
+                                                         "fixture_tool_010",
+                                                         "fixture_tool_011",
+                                                         "fixture_tool_012",
+                                                         "fixture_tool_013",
+                                                         "fixture_tool_014",
+                                                         "fixture_tool_015",
+                                                         "fixture_tool_016",
+                                                         "fixture_tool_017",
+                                                         "fixture_tool_018",
+                                                         "fixture_tool_019",
+                                                         "fixture_tool_020",
+                                                         "fixture_tool_021",
+                                                         "fixture_tool_022",
+                                                         "fixture_tool_023",
+                                                         "fixture_tool_024",
+                                                         "fixture_tool_025",
+                                                         "fixture_tool_026",
+                                                         "fixture_tool_027",
+                                                         "fixture_tool_028",
+                                                         "fixture_tool_029",
+                                                         "fixture_tool_030",
+                                                         "fixture_tool_031",
+                                                         "fixture_tool_032",
+                                                         "fixture_tool_033",
+                                                         "fixture_tool_034",
+                                                         "fixture_tool_035",
+                                                         "fixture_tool_036",
+                                                         "fixture_tool_037",
+                                                         "fixture_tool_038",
+                                                         "fixture_tool_039",
+                                                         "fixture_tool_040",
+                                                         "fixture_tool_041",
+                                                         "fixture_tool_042",
+                                                         "fixture_tool_043",
+                                                         "fixture_tool_044",
+                                                         "fixture_tool_045",
+                                                         "fixture_tool_046",
+                                                         "fixture_tool_047",
+                                                         "fixture_tool_048",
+                                                         "fixture_tool_049",
+                                                         "fixture_tool_050",
+                                                         "fixture_tool_051",
+                                                         "fixture_tool_052",
+                                                         "fixture_tool_053",
+                                                         "fixture_tool_054",
+                                                         "fixture_tool_055",
+                                                         "fixture_tool_056",
+                                                         "fixture_tool_057",
+                                                         "fixture_tool_058",
+                                                         "fixture_tool_059",
+                                                         "fixture_tool_060",
+                                                         "fixture_tool_061",
+                                                         "fixture_tool_062",
+                                                         "fixture_tool_063",
+                                                         "fixture_tool_064",
+                                                         "fixture_tool_065",
+                                                         "fixture_tool_066",
+                                                         "fixture_tool_067",
+                                                         "fixture_tool_068",
+                                                         "fixture_tool_069",
+                                                         "fixture_tool_070",
+                                                         "fixture_tool_071",
+                                                         "fixture_tool_072",
+                                                         "fixture_tool_073",
+                                                         "fixture_tool_074",
+                                                         "fixture_tool_075",
+                                                         "fixture_tool_076",
+                                                         "fixture_tool_077",
+                                                         "fixture_tool_078",
+                                                         "fixture_tool_079",
+                                                         "fixture_tool_080",
+                                                         "fixture_tool_081",
+                                                         "fixture_tool_082",
+                                                         "fixture_tool_083",
+                                                         "fixture_tool_084",
+                                                         "fixture_tool_085",
+                                                         "fixture_tool_086",
+                                                         "fixture_tool_087",
+                                                         "fixture_tool_088",
+                                                         "fixture_tool_089",
+                                                         "fixture_tool_090",
+                                                         "fixture_tool_091",
+                                                         "fixture_tool_092",
+                                                         "fixture_tool_093",
+                                                         "fixture_tool_094",
+                                                         "fixture_tool_095",
+                                                         "fixture_tool_096",
+                                                         "fixture_tool_097",
+                                                         "fixture_tool_098",
+                                                         "fixture_tool_099"
+                                                     ]
+                                   },
+                   "run":  {
+                               "session_id":  "session-bf8c0289-56f8-4d0b-a863-bd9361afe7ec",
+                               "first_request_usage":  {
+                                                           "inputTokens":  2096,
+                                                           "outputTokens":  44,
+                                                           "totalTokens":  17116,
+                                                           "cacheReadTokens":  14976
+                                                       },
+                               "last_request_usage":  {
+                                                          "inputTokens":  253,
+                                                          "outputTokens":  21,
+                                                          "totalTokens":  17170,
+                                                          "cacheReadTokens":  16896
+                                                      },
+                               "provider_turn_totals":  {
+                                                            "inputTokens":  2349,
+                                                            "outputTokens":  65,
+                                                            "totalTokens":  34286,
+                                                            "cacheReadTokens":  31872
+                                                        },
+                               "context":  {
+                                               "context_breakdown":  {
+                                                                         "systemTokens":  846,
+                                                                         "toolsTokens":  10690,
+                                                                         "messageTokens":  4358
+                                                                     },
+                                               "context_pressure":  {
+                                                                        "surfaceTokens":  5204,
+                                                                        "contextWindow":  1000000,
+                                                                        "pressureTokens":  17149,
+                                                                        "sampledSurfaceTokens":  5177
+                                                                    }
+                                           },
+                               "behavior":  {
+                                                "expected_tool":  "mcp__direct__fixture_search",
+                                                "calls":  [
+                                                              {
+                                                                  "tool":  "mcp__direct__fixture_search",
+                                                                  "arguments":  {
+                                                                                    "query":  "fixture"
+                                                                                }
+                                                              }
+                                                          ],
+                                                "correct_calls":  1,
+                                                "wrong_calls":  0,
+                                                "extra_calls":  0,
+                                                "selection_error":  false
+                                            }
+                           }
+               },
+    "comparison":  {
+                       "tool_definition_bytes_saved":  21512,
+                       "first_request_tokens_saved":  5295,
+                       "first_request_token_reduction_percent":  31.02,
+                       "turn_total_tokens_saved":  10381
+                   }
+}

@@ -157,6 +157,39 @@ target\release\mcp-hub-gateway.exe
 
 The gateway definition stays four tools regardless of how many upstream tools are cataloged. `hub_call` cannot grant approval; a call requiring confirmation returns an error until a user changes policy through the CLI.
 
+## Connect a real MCP client
+
+Ready-to-review configurations are under [examples/clients](examples/clients):
+
+- Codex global or project `.codex/config.toml`
+- DeepSeek Harness Web profile `mcp-manager` patch
+
+Inspect a client configuration without modifying it:
+
+```powershell
+mcp-hub client inspect codex
+mcp-hub client inspect codex --project .
+mcp-hub client inspect deepseek-harness --profile web
+```
+
+The output reports whether a Gateway registration exists, whether its path matches the current CLI's sibling Gateway, and emits a reviewable configuration snippet. The command never rewrites client files.
+
+The project-level [mcp-hub dispatcher Skill](.agents/skills/mcp-hub-dispatcher/SKILL.md) guides concise `search → inspect → call/read` use without enabling it globally.
+
+Run the deterministic definition-footprint benchmark with:
+
+```powershell
+.\scripts\benchmark-context.ps1
+```
+
+Run the two-session DeepSeek Harness provider-token benchmark with:
+
+```powershell
+.\scripts\benchmark-dsh-model.ps1
+```
+
+The committed [workflow 4 results](docs/benchmarks/workflow4-results.md) keep compact JSON bytes, DeepSeek Harness provider usage, and heuristic context breakdown separate. DeepSeek Harness actual-model evidence is included; it found a 93.97% reduction in compact MCP definition bytes and a 31.02% first-request token reduction for the named-tool microtask, while also showing that progressive dispatch can cost more whole-turn tokens for a simple one-shot task.
+
 ## Resources and Skills
 
 ```powershell

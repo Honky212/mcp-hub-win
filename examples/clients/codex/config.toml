@@ -1,0 +1,3 @@
+[mcp_servers.mcp_hub]
+command = 'C:\Tools\mcp-hub\mcp-hub-gateway.exe'
+args = []

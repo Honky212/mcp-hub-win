@@ -79,6 +79,10 @@ pub enum Command {
         #[command(subcommand)]
         command: AuthCommand,
     },
+    Client {
+        #[command(subcommand)]
+        command: ClientCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -217,4 +221,22 @@ pub enum MaintenanceCommand {
 pub enum AuthCommand {
     Set { reference: String },
     Delete { reference: String },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ClientKind {
+    Codex,
+    DeepseekHarness,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ClientCommand {
+    Inspect {
+        #[arg(value_enum)]
+        client: ClientKind,
+        #[arg(long, default_value = "web")]
+        profile: String,
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
 }
