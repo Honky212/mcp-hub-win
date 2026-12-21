@@ -1,23 +1,30 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use rmcp::ServiceExt;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, PaginatedRequestParams, ReadResourceRequestParams,
-    ReadResourceResult,
+    CallToolRequestParams, CallToolResult, ClientRequest, CustomRequest, CustomResult,
+    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResult, ServerResult,
 };
 use rmcp::service::{ClientInitializeError, RoleClient, RunningService, ServiceError};
-use rmcp::transport::TokioChildProcess;
 use rmcp::transport::streamable_http_client::{
     AuthRequiredError, InsufficientScopeError, StreamableHttpClientTransport,
     StreamableHttpClientTransportConfig, StreamableHttpError,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::process::Command;
 use url::Url;
 
+use crate::catalog_requests::RAW_CATALOG_RESULT;
 use crate::error::{HubError, HubErrorCode, HubResult};
 use crate::model::{CatalogLimits, CatalogSnapshot, ServerConfig};
+use crate::raw_http::PreservingHttpClient;
+use crate::raw_stdio::RawStdioTransport;
+use crate::skill_manifest::{
+    SkillDirectoryEntry, apply_directory_entries, parse_directory_entry, parse_skill_manifests,
+};
+
+const SKILLS_EXTENSION: &str = "io.modelcontextprotocol/skills";
 
 const ALLOWED_CHILD_ENV: &[&str] = &[
     "APPDATA",
@@ -50,7 +57,227 @@ impl ConnectedServer {
         let timeout_ms = self.timeout_hint();
         let tools = paginated_tools(self, timeout_ms).await?;
         let resources = paginated_resources(self, timeout_ms).await?;
-        CatalogSnapshot::from_mcp(&self.server_id, tools, resources, limits)
+        let mut snapshot = CatalogSnapshot::from_mcp(&self.server_id, tools, resources, limits)?;
+        if let Some(skills) = self.discover_extension_skills(limits).await? {
+            snapshot.merge_extension_skills(skills, limits)?;
+        }
+        Ok(snapshot)
+    }
+
+    async fn discover_extension_skills(
+        &self,
+        limits: CatalogLimits,
+    ) -> HubResult<Option<Vec<crate::model::SkillRecord>>> {
+        let Some(directory_read) = self.service.peer().peer_info().and_then(|info| {
+            info.capabilities
+                .extensions
+                .as_ref()
+                .and_then(|extensions| {
+                    extensions.get(SKILLS_EXTENSION).map(|settings| {
+                        settings.get("directoryRead").and_then(Value::as_bool) == Some(true)
+                    })
+                })
+        }) else {
+            return Ok(None);
+        };
+
+        let mut manifests = Vec::new();
+        let mut cursor = None;
+        let mut seen = HashSet::new();
+        loop {
+            let mut params = Map::new();
+            if let Some(cursor) = cursor.take() {
+                params.insert("cursor".into(), Value::String(cursor));
+            }
+            let response = self
+                .custom_request_json(
+                    "skills/list",
+                    Value::Object(params),
+                    Duration::from_millis(self.timeout_hint()),
+                )
+                .await?;
+            let batch = response
+                .get("skills")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    HubError::new(
+                        HubErrorCode::UpstreamProtocol,
+                        format!("server {} skills/list omitted skills", self.server_id),
+                    )
+                })?;
+            manifests.extend(batch.iter().cloned());
+            let Some(next) = response
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+            else {
+                break;
+            };
+            if !seen.insert(next.clone()) || seen.len() > 4_096 {
+                return Err(HubError::new(
+                    HubErrorCode::InvalidUpstreamCursor,
+                    format!("server {} repeated skills/list cursor", self.server_id),
+                ));
+            }
+            cursor = Some(next);
+        }
+
+        let mut parsed = parse_skill_manifests(&self.server_id, &manifests, limits)?;
+        if parsed.dynamic_roots.is_empty() {
+            crate::skill_manifest::mark_global_conflicts(&mut parsed.skills);
+            return Ok(Some(parsed.skills));
+        }
+        if !directory_read {
+            for (index, _) in &parsed.dynamic_roots {
+                if let Some(skill) = parsed.skills.get_mut(*index) {
+                    skill.status = crate::model::SkillStatus::Conflict;
+                    skill
+                        .diagnostics
+                        .push("dynamic skill requires directoryRead capability".into());
+                }
+            }
+            return Ok(Some(parsed.skills));
+        }
+
+        let directories = self
+            .walk_dynamic_skill_directories(&parsed.dynamic_roots)
+            .await?;
+        apply_directory_entries(&mut parsed.skills, &parsed.dynamic_roots, &directories)?;
+        Ok(Some(parsed.skills))
+    }
+
+    async fn walk_dynamic_skill_directories(
+        &self,
+        roots: &[(usize, String)],
+    ) -> HubResult<HashMap<String, Vec<SkillDirectoryEntry>>> {
+        let mut directories: HashMap<String, Vec<SkillDirectoryEntry>> = HashMap::new();
+        let mut pending = roots
+            .iter()
+            .map(|(_, root)| root.clone())
+            .collect::<VecDeque<_>>();
+        let mut visited_directories = HashSet::new();
+        let mut seen_files = HashSet::new();
+        let mut entry_count = 0usize;
+
+        while let Some(directory) = pending.pop_front() {
+            if !visited_directories.insert(directory.clone()) {
+                continue;
+            }
+            let prefix = format!("{directory}/");
+            let mut cursor = None;
+            let mut seen_cursors = HashSet::new();
+            loop {
+                let mut params = Map::new();
+                params.insert("uri".into(), Value::String(directory.clone()));
+                if let Some(cursor) = cursor.take() {
+                    params.insert("cursor".into(), Value::String(cursor));
+                }
+                let response = self
+                    .custom_request_json(
+                        "resources/directory/read",
+                        Value::Object(params),
+                        Duration::from_millis(self.timeout_hint()),
+                    )
+                    .await?;
+                let resources = response
+                    .get("resources")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        HubError::new(
+                            HubErrorCode::UpstreamProtocol,
+                            format!(
+                                "server {} directory {directory} omitted resources",
+                                self.server_id
+                            ),
+                        )
+                    })?;
+                for resource in resources {
+                    entry_count = entry_count.saturating_add(1);
+                    if entry_count > 100_000 {
+                        return Err(HubError::new(
+                            HubErrorCode::UpstreamProtocol,
+                            format!(
+                                "server {} skill directory exceeds 100000 entries",
+                                self.server_id
+                            ),
+                        ));
+                    }
+                    let entry = parse_directory_entry(resource)?;
+                    let direct_child = entry
+                        .uri
+                        .strip_prefix(&prefix)
+                        .is_some_and(|child| !child.is_empty() && !child.contains('/'));
+                    if !direct_child {
+                        return Err(HubError::new(
+                            HubErrorCode::UpstreamProtocol,
+                            format!(
+                                "server {} directory {directory} returned non-child {}",
+                                self.server_id, entry.uri
+                            ),
+                        ));
+                    }
+                    if entry.mime_type.as_deref() == Some("inode/directory") {
+                        pending.push_back(entry.uri);
+                    } else if seen_files.insert(entry.uri.clone()) {
+                        directories
+                            .entry(directory.clone())
+                            .or_default()
+                            .push(entry);
+                    }
+                }
+                let Some(next) = response
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                else {
+                    break;
+                };
+                if !seen_cursors.insert(next.clone()) || seen_cursors.len() > 4_096 {
+                    return Err(HubError::new(
+                        HubErrorCode::InvalidUpstreamCursor,
+                        format!(
+                            "server {} repeated directory cursor for {directory}",
+                            self.server_id
+                        ),
+                    ));
+                }
+                cursor = Some(next);
+            }
+        }
+        Ok(directories)
+    }
+
+    async fn custom_request_json(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> HubResult<Value> {
+        let request =
+            ClientRequest::CustomRequest(CustomRequest::new(method.to_owned(), Some(params)));
+        let response = tokio::time::timeout(timeout, self.service.peer().send_request(request))
+            .await
+            .map_err(|_| {
+                HubError::new(
+                    HubErrorCode::ServerUnavailable,
+                    format!("server {} timed out during {method}", self.server_id),
+                )
+            })?
+            .map_err(|error| map_service_error(&self.server_id, error))?;
+        match response {
+            ServerResult::CustomResult(CustomResult(value)) => {
+                Ok(value.get(RAW_CATALOG_RESULT).cloned().unwrap_or(value))
+            }
+            ServerResult::ListResourcesResult(result) => serde_json::to_value(result)
+                .map_err(|error| HubError::new(HubErrorCode::UpstreamProtocol, error.to_string())),
+            _ => Err(HubError::new(
+                HubErrorCode::UpstreamProtocol,
+                format!(
+                    "server {} returned an unexpected {method} response",
+                    self.server_id
+                ),
+            )),
+        }
     }
 
     pub async fn call_tool(
@@ -242,7 +469,7 @@ async fn connect(config: &ServerConfig, bearer_token: Option<&str>) -> HubResult
             }
             child.envs(environment);
             child.kill_on_drop(true);
-            let transport = TokioChildProcess::new(child).map_err(|error| {
+            let transport = RawStdioTransport::spawn(child).map_err(|error| {
                 HubError::new(
                     HubErrorCode::ServerUnavailable,
                     format!("starting server {server_id}: {error}"),
@@ -270,15 +497,10 @@ async fn connect(config: &ServerConfig, bearer_token: Option<&str>) -> HubResult
                     format!("server {server_id} requires its configured credential"),
                 ));
             }
-            let transport = StreamableHttpClientTransport::with_client(
-                reqwest::Client::builder()
-                    .user_agent(format!("mcp-hub/{}", env!("CARGO_PKG_VERSION")))
-                    .build()
-                    .map_err(|error| {
-                        HubError::new(HubErrorCode::ServerUnavailable, error.to_string())
-                    })?,
-                transport_config,
-            );
+            let client = PreservingHttpClient::new().map_err(|error| {
+                HubError::new(HubErrorCode::ServerUnavailable, error.to_string())
+            })?;
+            let transport = StreamableHttpClientTransport::with_client(client, transport_config);
             ().serve(transport)
                 .await
                 .map_err(|error| map_service_error(&server_id, error))?

@@ -110,6 +110,49 @@ impl CatalogSnapshot {
         }
         Ok(snapshot)
     }
+
+    pub fn merge_extension_skills(
+        &mut self,
+        mut skills: Vec<SkillRecord>,
+        limits: CatalogLimits,
+    ) -> HubResult<()> {
+        let extension_entries = skills
+            .iter()
+            .map(|skill| skill.entry_uri.clone())
+            .collect::<HashSet<_>>();
+        self.skills
+            .retain(|skill| !extension_entries.contains(&skill.entry_uri));
+        skills.append(&mut self.skills);
+        self.skills = skills;
+        if self
+            .tools
+            .len()
+            .saturating_add(self.resources.len())
+            .saturating_add(self.skills.len())
+            > limits.max_items
+        {
+            return Err(HubError::new(
+                HubErrorCode::UpstreamProtocol,
+                format!(
+                    "server {} catalog exceeds item limit {}",
+                    self.server_id, limits.max_items
+                ),
+            ));
+        }
+        let bytes = serde_json::to_vec(self)
+            .map_err(|error| HubError::new(HubErrorCode::UpstreamProtocol, error.to_string()))?
+            .len();
+        if bytes > limits.max_bytes {
+            return Err(HubError::new(
+                HubErrorCode::UpstreamProtocol,
+                format!(
+                    "server {} catalog exceeds byte limit {}",
+                    self.server_id, limits.max_bytes
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn skill_name_from_uri(uri: &str) -> Option<String> {

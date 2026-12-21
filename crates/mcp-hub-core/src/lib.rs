@@ -1,13 +1,17 @@
 pub mod catalog;
+mod catalog_requests;
 pub mod config;
 pub mod error;
 pub mod ipc;
 pub mod model;
 pub mod output;
 pub mod policy;
+mod raw_http;
+mod raw_stdio;
 pub mod rpc;
 pub mod secrets;
 pub mod server;
+mod skill_manifest;
 pub mod skills;
 
 pub const PROTOCOL_VERSION: u32 = 1;

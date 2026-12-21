@@ -952,6 +952,7 @@ name = "mcp-hub-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "futures",
  "globset",
  "keyring",
  "reqwest",
@@ -960,6 +961,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sse-stream",
  "tempfile",
  "thiserror",
  "tokio",

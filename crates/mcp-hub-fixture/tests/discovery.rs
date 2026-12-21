@@ -34,7 +34,7 @@ async fn discovers_paginated_tools_and_resources() {
     assert_eq!(snapshot.server_id, "alpha");
     assert_eq!(snapshot.tools.len(), 35);
     assert_eq!(snapshot.resources.len(), 2);
-    assert_eq!(snapshot.skills.len(), 1);
+    assert_eq!(snapshot.skills.len(), 2);
     assert_eq!(snapshot.resources[0].uri, "fixture://guide/start");
     server.cancel().await.unwrap();
 }

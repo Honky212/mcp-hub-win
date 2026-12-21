@@ -8,6 +8,7 @@ description = "Core domain, catalog, policy, and invocation services for mcp-hub
 
 [dependencies]
 chrono.workspace = true
+futures.workspace = true
 globset.workspace = true
 keyring.workspace = true
 rmcp = { workspace = true, features = [
@@ -21,6 +22,7 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sse-stream.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
