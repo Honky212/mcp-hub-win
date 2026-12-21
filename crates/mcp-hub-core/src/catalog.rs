@@ -785,4 +785,64 @@ mod tests {
         let tool = store.inspect_tool("docs", "search_openapi").unwrap();
         assert_eq!(tool.name, "search_openapi");
     }
+
+    fn skill_snapshot(server_id: &str, digest: char) -> CatalogSnapshot {
+        let entry_uri = "skill://shared/SKILL.md".to_owned();
+        CatalogSnapshot {
+            server_id: server_id.into(),
+            tools: Vec::new(),
+            resources: Vec::new(),
+            skills: vec![SkillRecord {
+                server_id: server_id.into(),
+                name: "shared".into(),
+                entry_uri: entry_uri.clone(),
+                description: Some("shared skill".into()),
+                frontmatter: serde_json::json!({"name": "shared"}),
+                files: vec![crate::model::SkillFileRecord {
+                    uri: entry_uri,
+                    relative_path: "SKILL.md".into(),
+                    sha256: Some(digest.to_string().repeat(64)),
+                    size: Some(10),
+                    name: Some("SKILL.md".into()),
+                    description: None,
+                    mime_type: Some("text/markdown".into()),
+                }],
+                status: SkillStatus::Available,
+                diagnostics: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn skill_selection_rejects_ambiguous_names_and_enforces_pins() {
+        let store = CatalogStore::open_in_memory().unwrap();
+        store
+            .replace_server_snapshot("alpha", &skill_snapshot("alpha", 'a'))
+            .unwrap();
+        store
+            .replace_server_snapshot("beta", &skill_snapshot("beta", 'b'))
+            .unwrap();
+
+        let ambiguous = store
+            .skill_by_selection(&SkillSelection::new("shared"))
+            .unwrap_err();
+        assert_eq!(ambiguous.code(), HubErrorCode::SkillConflict);
+
+        let qualified = SkillSelection::qualified("alpha", "shared");
+        assert_eq!(
+            store.skill_by_selection(&qualified).unwrap().server_id,
+            "alpha"
+        );
+
+        let pinned = SkillSelection::qualified("alpha", "shared").with_pin("a".repeat(64));
+        assert_eq!(
+            store.skill_by_selection(&pinned).unwrap().server_id,
+            "alpha"
+        );
+        let mismatch = SkillSelection::qualified("alpha", "shared").with_pin("b".repeat(64));
+        assert_eq!(
+            store.skill_by_selection(&mismatch).unwrap_err().code(),
+            HubErrorCode::SkillConflict
+        );
+    }
 }

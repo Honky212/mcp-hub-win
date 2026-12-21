@@ -114,6 +114,18 @@ pub enum SkillsCommand {
     Enable {
         profile: String,
         skill: String,
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long)]
+        pin: Option<String>,
+    },
+    Disable {
+        profile: String,
+        skill: String,
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long)]
+        pin: Option<String>,
     },
     Export {
         #[arg(long)]

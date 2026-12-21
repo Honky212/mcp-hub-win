@@ -63,6 +63,10 @@ pub enum RpcRequest {
         profile: String,
         skill: String,
     },
+    SkillProfileDisable {
+        profile: String,
+        skill: String,
+    },
     SkillProfileList,
     SkillExport {
         profile: String,
@@ -87,6 +91,7 @@ impl RpcRequest {
             Self::ItemRead { .. } => "item_read",
             Self::PolicySet { .. } => "policy_set",
             Self::SkillProfileEnable { .. } => "skill_profile_enable",
+            Self::SkillProfileDisable { .. } => "skill_profile_disable",
             Self::SkillProfileList => "skill_profile_list",
             Self::SkillExport { .. } => "skill_export",
             Self::StatsGet => "stats_get",

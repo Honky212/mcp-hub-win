@@ -11,7 +11,7 @@ use command::{
 };
 use mcp_hub_core::{
     EffectDecision, HubError, HubErrorCode, ItemKind, OutputBudget, RpcRequest, SearchRequest,
-    SecretStore, ServerConfig, WindowsCredentialStore, default_data_root, send_rpc,
+    SecretStore, ServerConfig, SkillSelection, WindowsCredentialStore, default_data_root, send_rpc,
 };
 use serde_json::{Value, json};
 
@@ -132,13 +132,36 @@ async fn run() -> Result<(), HubError> {
             SkillsCommand::Profiles => {
                 print_value(auto_rpc(&data_root, RpcRequest::SkillProfileList).await?)
             }
-            SkillsCommand::Enable { profile, skill } => print_value(
-                auto_rpc(
-                    &data_root,
-                    RpcRequest::SkillProfileEnable { profile, skill },
+            SkillsCommand::Enable {
+                profile,
+                skill,
+                server,
+                pin,
+            } => {
+                let skill = skill_selection_string(skill, server, pin)?;
+                print_value(
+                    auto_rpc(
+                        &data_root,
+                        RpcRequest::SkillProfileEnable { profile, skill },
+                    )
+                    .await?,
                 )
-                .await?,
-            ),
+            }
+            SkillsCommand::Disable {
+                profile,
+                skill,
+                server,
+                pin,
+            } => {
+                let skill = skill_selection_string(skill, server, pin)?;
+                print_value(
+                    auto_rpc(
+                        &data_root,
+                        RpcRequest::SkillProfileDisable { profile, skill },
+                    )
+                    .await?,
+                )
+            }
             SkillsCommand::Export {
                 profile,
                 destination,
@@ -219,6 +242,41 @@ fn server_config(args: ServerAddArgs) -> Result<ServerConfig, HubError> {
             allow_insecure_localhost: false,
         })
     }
+}
+
+fn skill_selection_string(
+    skill: String,
+    server: Option<String>,
+    pin: Option<String>,
+) -> Result<String, HubError> {
+    let mut selection: SkillSelection = skill.parse()?;
+    if let Some(server) = server {
+        if selection
+            .server
+            .as_ref()
+            .is_some_and(|existing| existing != &server)
+        {
+            return Err(HubError::new(
+                HubErrorCode::InvalidArguments,
+                "skill already specifies a different server",
+            ));
+        }
+        selection.server = Some(server);
+    }
+    if let Some(pin) = pin {
+        if selection.sha256.is_some() {
+            return Err(HubError::new(
+                HubErrorCode::InvalidArguments,
+                "skill already specifies a digest pin",
+            ));
+        }
+        let digest = pin.strip_prefix("sha256:").unwrap_or(&pin);
+        let validated: SkillSelection = format!("x@sha256:{digest}").parse()?;
+        selection.sha256 = validated.sha256;
+    }
+    let canonical = selection.to_string();
+    canonical.parse::<SkillSelection>()?;
+    Ok(canonical)
 }
 
 async fn run_call(

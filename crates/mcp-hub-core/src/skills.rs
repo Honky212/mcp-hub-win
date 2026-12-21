@@ -405,4 +405,30 @@ mod tests {
         assert_eq!(profile.enabled_skills[0].name, "fixture-demo");
         assert_eq!(profile.enabled_skills[0].server, None);
     }
+
+    #[test]
+    fn export_rejects_integrity_mismatch_before_writing_skill() {
+        let destination = tempfile::tempdir().unwrap();
+        let exporter = SkillExporter::new(destination.path());
+        let item = SkillExportItem {
+            name: "beta".into(),
+            files: vec![SkillExportFile {
+                relative_path: "SKILL.md".into(),
+                bytes: b"# beta\n".to_vec(),
+                expected_sha256: Some("0".repeat(64)),
+                expected_size: Some(7),
+            }],
+        };
+        let error = exporter
+            .apply(
+                &SkillProfile {
+                    name: "work".into(),
+                    enabled_skills: vec![SkillSelection::new("beta")],
+                },
+                &[item],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), HubErrorCode::IntegrityMismatch);
+        assert!(!destination.path().join("beta/SKILL.md").exists());
+    }
 }

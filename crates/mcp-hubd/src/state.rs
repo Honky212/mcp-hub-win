@@ -100,6 +100,12 @@ impl AppState {
                     .and_then(|selection| self.profile_store.enable(&profile, &selection));
                 (reply(result), false)
             }
+            RpcRequest::SkillProfileDisable { profile, skill } => {
+                let result = skill
+                    .parse()
+                    .and_then(|selection| self.profile_store.disable(&profile, &selection));
+                (reply(result), false)
+            }
             RpcRequest::SkillProfileList => (reply(self.profile_store.load()), false),
             RpcRequest::SkillExport {
                 profile,
@@ -515,7 +521,7 @@ fn single_resource_bytes(contents: &[ResourceContents]) -> HubResult<Vec<u8>> {
 mod tests {
     use std::sync::Arc;
 
-    use mcp_hub_core::{Config, MemorySecretStore, RpcRequest, SecretStore};
+    use mcp_hub_core::{Config, MemorySecretStore, RpcRequest, SecretStore, SkillSelection};
 
     use super::*;
 
@@ -595,6 +601,55 @@ mod tests {
                 .unwrap()
                 .next()
                 .is_some()
+        );
+
+        let demo = state
+            .catalog
+            .skill_by_selection(&SkillSelection::qualified("http-fixture", "fixture-demo"))
+            .unwrap();
+        let entry_digest = demo
+            .files
+            .iter()
+            .find(|file| file.uri == demo.entry_uri)
+            .and_then(|file| file.sha256.as_deref())
+            .unwrap();
+        let demo_selector =
+            SkillSelection::qualified("http-fixture", "fixture-demo").with_pin(entry_digest);
+        let (enable_demo, _) = state
+            .handle(RpcRequest::SkillProfileEnable {
+                profile: "work".into(),
+                skill: demo_selector.to_string(),
+            })
+            .await;
+        assert!(enable_demo.error.is_none());
+        let (enable_live, _) = state
+            .handle(RpcRequest::SkillProfileEnable {
+                profile: "work".into(),
+                skill: "http-fixture:fixture-live".into(),
+            })
+            .await;
+        assert!(enable_live.error.is_none());
+        let export = fixture_root.path().join("exported");
+        let (export_reply, _) = state
+            .handle(RpcRequest::SkillExport {
+                profile: "work".into(),
+                destination: export.to_string_lossy().into_owned(),
+            })
+            .await;
+        assert!(export_reply.error.is_none(), "{:?}", export_reply.error);
+        assert!(
+            export
+                .join("fixture-demo")
+                .join("references")
+                .join("guide.txt")
+                .is_file()
+        );
+        assert!(
+            export
+                .join("fixture-live")
+                .join("references")
+                .join("today.txt")
+                .is_file()
         );
 
         drop(state);
