@@ -1,5 +1,6 @@
 mod corpus;
 mod http;
+mod skills;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -7,9 +8,9 @@ use std::path::PathBuf;
 use rmcp::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ServerCapabilities,
-    ServerConfig, Tool,
+    CustomRequest, CustomResult, ExtensionCapabilities, ListResourcesResult, ListToolsResult,
+    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+    Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Value, json};
@@ -24,6 +25,7 @@ pub struct Fixture {
     tool_count: usize,
     stall: bool,
     request_log: Option<PathBuf>,
+    skill_conflict: bool,
 }
 
 impl Fixture {
@@ -33,6 +35,7 @@ impl Fixture {
             tool_count,
             stall: false,
             request_log: None,
+            skill_conflict: false,
         }
     }
 
@@ -44,6 +47,15 @@ impl Fixture {
     pub fn with_request_log(mut self, path: impl Into<PathBuf>) -> Self {
         self.request_log = Some(path.into());
         self
+    }
+
+    pub fn with_skill_conflict(mut self, conflict: bool) -> Self {
+        self.skill_conflict = conflict;
+        self
+    }
+
+    pub(crate) fn skill_conflict(&self) -> bool {
+        self.skill_conflict
     }
 
     fn tools(&self) -> Vec<Tool> {
@@ -86,10 +98,19 @@ impl Fixture {
 
 impl ServerHandler for Fixture {
     fn get_info(&self) -> ServerConfig {
+        let mut extensions = ExtensionCapabilities::new();
+        extensions.insert(
+            skills::SKILLS_EXTENSION.into(),
+            json!({"directoryRead": true})
+                .as_object()
+                .expect("extension settings are an object")
+                .clone(),
+        );
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
+                .enable_extensions_with(extensions)
                 .build(),
         )
         .with_server_info(Implementation::new(
@@ -144,6 +165,12 @@ impl ServerHandler for Fixture {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ReadResourceResponse, rmcp::ErrorData>> + Send + '_ {
         self.record("resources/read");
+        if let Some(text) = skills::resource_text(&request.uri) {
+            return std::future::ready(Ok(ReadResourceResult::new(vec![
+                ResourceContents::text(text, request.uri),
+            ])
+            .into()));
+        }
         let response = match request.uri.as_str() {
             "fixture://guide/start" => ReadResourceResult::new(vec![ResourceContents::text(
                 "# Fixture guide\n\nThis is deterministic test data.",
@@ -212,5 +239,16 @@ impl ServerHandler for Fixture {
             };
             Ok(CallToolResult::structured(value).into())
         }
+    }
+
+    fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<CustomResult, rmcp::ErrorData>> + Send + '_ {
+        self.record(&format!("custom:{}", request.method));
+        let response = skills::handle(self, &request.method, request.params)
+            .map(CustomResult);
+        std::future::ready(response)
     }
 }

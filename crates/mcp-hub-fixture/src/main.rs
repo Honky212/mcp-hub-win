@@ -29,6 +29,8 @@ struct Args {
     auth_mode: HttpAuthMode,
     #[arg(long)]
     expire_before_tool_call: bool,
+    #[arg(long)]
+    skill_conflict: bool,
 }
 
 #[tokio::main]
@@ -44,7 +46,9 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<()> {
     let args = Args::parse();
-    let mut fixture = Fixture::new(args.server_id, args.tool_count).with_stall(args.stall);
+    let mut fixture = Fixture::new(args.server_id, args.tool_count)
+        .with_stall(args.stall)
+        .with_skill_conflict(args.skill_conflict);
     if let Some(path) = args.request_log {
         fixture = fixture.with_request_log(path);
     }
