@@ -81,6 +81,15 @@ mcp-hub server refresh docs
 
 `auth set` reads the token without echo and stores it in Windows Credential Manager. Tokens are not accepted as command-line values.
 
+Authenticated HTTP failures have explicit error codes:
+
+- `authentication_required`: credential is missing or rejected with HTTP 401.
+- `insufficient_scope`: the server returned HTTP 403 with an authorization challenge; safe required-scope metadata is exposed without credentials.
+- `remote_session_expired`: the remote MCP session returned HTTP 404; a tool call is not automatically replayed.
+- `discovery_timed_out`: connection or discovery exceeded the configured timeout.
+
+The automated suite covers authenticated discovery and invocation, missing/wrong tokens, 401, 403, expired sessions, timeouts, Windows Credential Manager round-trip, redaction, and a sentinel scan of every daemon-owned file.
+
 ## Progressive tool use
 
 ```powershell
@@ -130,6 +139,13 @@ cargo fmt --all -- --check
 cargo test --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\smoke.ps1
+```
+
+Focused authenticated HTTP tests:
+
+```powershell
+cargo test -p mcp-hub-fixture --test http_auth --locked
+cargo test -p mcp-hubd credential_injection_does_not_leak_to_daemon_files --locked
 ```
 
 The smoke script creates an isolated temporary data root, catalogs 100 fixture tools, checks progressive discovery, output truncation, confirm/allow/deny policies, skill export, diagnostics, and statistics.

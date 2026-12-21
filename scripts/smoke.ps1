@@ -143,11 +143,21 @@ try {
 | H2: local discovery | pass | $upstreamRequestsDuringLocalDiscovery upstream fixture requests occurred during search and inspect |
 | H3: bounded large output | pass | 20,000-item result produced a $($large.model_visible_bytes)-byte visible preview and a saved full result |
 | H4: side-effect gate | pass | Confirm failed before upstream, allow executed once, explicit deny failed even with approval |
-| H5: local secret boundary | partial | Windows Credential Manager round-trip/delete and redaction tests pass; authenticated HTTP end-to-end is deferred |
+| H5: local secret boundary | pass | Authenticated Streamable HTTP discovery/call, 401/403, expiry, timeout, Credential Manager round-trip, and daemon file scans pass without sentinel leakage |
 | H6: selected skill export | pass | Only the enabled fixture skill was exported |
 | H7: timeout isolation | pass | Automated concurrent fixture test timed out one server while a healthy server completed discovery |
 
 Provider-specific token counts are intentionally not inferred from byte counts.
+
+## Authenticated HTTP closure
+
+- Valid bearer discovery and tool call: pass
+- Missing and wrong token rejected before MCP discovery: pass
+- 401 mapped to authentication_required: pass
+- 403 mapped to insufficient_scope: pass
+- Expired session mapped to remote_session_expired with exactly one blocked request: pass
+- Authenticated timeout mapped to discovery_timed_out: pass
+- Daemon config, SQLite, statistics, logs, and result cache sentinel scan: pass
 "@
     $docs = Split-Path -Parent $report
     New-Item -ItemType Directory -Force -Path $docs | Out-Null
