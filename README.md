@@ -125,12 +125,32 @@ The gateway definition stays four tools regardless of how many upstream tools ar
 ```powershell
 mcp-hub read fixture/fixture://guide/start --max-bytes 8192
 
-mcp-hub skills enable work fixture-demo
+mcp-hub skills inspect fixture:fixture-demo
+mcp-hub skills enable work fixture:fixture-demo --pin <sha256>
+mcp-hub skills enable work fixture:fixture-live
 mcp-hub skills profiles
 mcp-hub skills export --profile work --destination C:\AgentSkills\work
+mcp-hub skills disable work fixture:fixture-live
 ```
 
-Skill export uses regular managed copies and a `.mcp-hub-manifest.json` file. A later export removes stale files it previously owned and preserves unrelated files.
+Skill selectors use `[server:]skill[@sha256:<64hex>]`:
+
+- An unqualified name is accepted only when it is unique.
+- `server:skill` disambiguates skills with the same name.
+- `--pin` pins the digest of the skill's `/SKILL.md` entry file.
+- `skills inspect` shows the files, advertised sizes, and SHA-256 digests before enabling.
+
+The client supports the MCP Skills extension:
+
+- Paginated `skills/list` manifests.
+- Static file arrays with required digest and size.
+- `resources: "dynamic"` directories traversed through paginated `resources/directory/read`.
+- Nested directories and `SKILL.md` entry validation.
+- Duplicate identical declarations are deduplicated.
+- Conflicting digest or size declarations mark every owner unavailable with diagnostics.
+- Resource-backed `skill://.../SKILL.md` remains as the fallback when the extension is absent.
+
+Skill export uses regular managed copies and a `.mcp-hub-manifest.json` file. Every advertised size and SHA-256 is checked again before writing. A later export removes stale files it previously owned and preserves unrelated files.
 
 ## Experiment and verification
 
@@ -154,7 +174,6 @@ The smoke script creates an isolated temporary data root, catalogs 100 fixture t
 
 - No WinFsp, ProjFS, filesystem mount, tray UI, GUI, installer, or service.
 - No interactive OAuth, sampling, elicitation, or MCP prompt forwarding.
-- MCP Skills support in v0.1 covers `skill://.../SKILL.md` resource-backed skills.
 - Search and inspect require a prior successful server refresh.
 - The daemon and gateway communicate on Windows only.
 - Byte measurements are not model-specific token counts.

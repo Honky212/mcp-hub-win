@@ -101,7 +101,17 @@ try {
         "--approved"
     ) "explicit deny must override approval"
 
-    Invoke-HubJson @("skills", "enable", "work", "fixture-demo") | Out-Null
+    $skillSearch = Invoke-HubJson @("search", "fixture", "--skills")
+    Assert-True (@($skillSearch.hits).Count -ge 2) "both fixture skills must be searchable"
+    $demoSkill = Invoke-HubJson @("skills", "inspect", "fixture:fixture-demo")
+    $demoEntry = @($demoSkill.files | Where-Object { $_.relative_path -eq "SKILL.md" })[0]
+    Assert-True ($demoEntry.sha256.Length -eq 64) "fixture-demo must expose an entry digest"
+
+    Invoke-HubJson @(
+        "skills", "enable", "work", "fixture:fixture-demo",
+        "--pin", $demoEntry.sha256
+    ) | Out-Null
+    Invoke-HubJson @("skills", "enable", "work", "fixture:fixture-live") | Out-Null
     $exportPath = Join-Path $testRoot "exported-skills"
     Invoke-HubJson @(
         "skills", "export",
@@ -109,6 +119,8 @@ try {
         "--destination", $exportPath
     ) | Out-Null
     Assert-True (Test-Path -LiteralPath (Join-Path $exportPath "fixture-demo\SKILL.md")) "selected skill must be exported"
+    Assert-True (Test-Path -LiteralPath (Join-Path $exportPath "fixture-demo\references\guide.txt")) "static skill reference must be exported"
+    Assert-True (Test-Path -LiteralPath (Join-Path $exportPath "fixture-live\references\today.txt")) "dynamic nested skill reference must be exported"
 
     $doctor = Invoke-HubJson @("doctor")
     $stats = Invoke-HubJson @("stats")
@@ -116,7 +128,7 @@ try {
     Assert-True ($stats.upstream_tools -eq 100) "stats must report 100 catalog tools"
 
     $reportText = @"
-# mcp-hub-win v0.1 Experiment Results
+# mcp-hub-win v0.2 Experiment Results
 
 - Run time (UTC): $([DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"))
 - Windows: $([System.Environment]::OSVersion.VersionString)
@@ -134,6 +146,8 @@ try {
 - Full result cache path was created: true
 - Confirm/allow/deny policy checks: pass
 - Managed skill export check: pass
+- Static manifest skill export with entry pin: pass
+- Dynamic nested skill export: pass
 
 ## Hypothesis results
 
@@ -144,8 +158,9 @@ try {
 | H3: bounded large output | pass | 20,000-item result produced a $($large.model_visible_bytes)-byte visible preview and a saved full result |
 | H4: side-effect gate | pass | Confirm failed before upstream, allow executed once, explicit deny failed even with approval |
 | H5: local secret boundary | pass | Authenticated Streamable HTTP discovery/call, 401/403, expiry, timeout, Credential Manager round-trip, and daemon file scans pass without sentinel leakage |
-| H6: selected skill export | pass | Only the enabled fixture skill was exported |
+| H6: selected skill export | pass | Only the two enabled fixture skills were exported |
 | H7: timeout isolation | pass | Automated concurrent fixture test timed out one server while a healthy server completed discovery |
+| H8: full MCP Skills extension | pass | Paginated static manifest, dynamic directory traversal, digest/size validation, pin enforcement, conflict diagnosis, and verified export pass |
 
 Provider-specific token counts are intentionally not inferred from byte counts.
 
@@ -158,6 +173,15 @@ Provider-specific token counts are intentionally not inferred from byte counts.
 - Expired session mapped to remote_session_expired with exactly one blocked request: pass
 - Authenticated timeout mapped to discovery_timed_out: pass
 - Daemon config, SQLite, statistics, logs, and result cache sentinel scan: pass
+
+## MCP Skills extension closure
+
+- Static manifest pagination and entry digest: pass
+- Dynamic directory pagination and nested traversal: pass
+- Dynamic directory digest and size preservation: pass
+- Conflicting declarations mark skills unavailable: pass
+- Qualified ambiguous selection and entry digest pin: pass
+- Tampered export fails before writing the affected skill: pass
 "@
     $docs = Split-Path -Parent $report
     New-Item -ItemType Directory -Force -Path $docs | Out-Null

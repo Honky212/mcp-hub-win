@@ -1,14 +1,14 @@
-﻿# mcp-hub-win v0.1 Experiment Results
+﻿# mcp-hub-win v0.2 Experiment Results
 
-- Run time (UTC): 2026-12-21T14:50:13Z
+- Run time (UTC): 2026-12-21T15:04:56Z
 - Windows: Microsoft Windows NT 10.0.26300.0
 - Rust: rustc 1.100.1 (20ddd0171 2026-11-25)
 - Upstream fixture tools: 100
 - Upstream resources: 2
-- Upstream skills: 1
-- Catalog bytes: 26220
+- Upstream skills: 2
+- Catalog bytes: 27728
 - Gateway tool count: 4
-- Local searches recorded: 1
+- Local searches recorded: 2
 - Tool inspects recorded: 1
 - Upstream tool calls recorded: 2
 - Large output visible bytes: 396
@@ -16,6 +16,8 @@
 - Full result cache path was created: true
 - Confirm/allow/deny policy checks: pass
 - Managed skill export check: pass
+- Static manifest skill export with entry pin: pass
+- Dynamic nested skill export: pass
 
 ## Hypothesis results
 
@@ -26,8 +28,9 @@
 | H3: bounded large output | pass | 20,000-item result produced a 396-byte visible preview and a saved full result |
 | H4: side-effect gate | pass | Confirm failed before upstream, allow executed once, explicit deny failed even with approval |
 | H5: local secret boundary | pass | Authenticated Streamable HTTP discovery/call, 401/403, expiry, timeout, Credential Manager round-trip, and daemon file scans pass without sentinel leakage |
-| H6: selected skill export | pass | Only the enabled fixture skill was exported |
+| H6: selected skill export | pass | Only the two enabled fixture skills were exported |
 | H7: timeout isolation | pass | Automated concurrent fixture test timed out one server while a healthy server completed discovery |
+| H8: full MCP Skills extension | pass | Paginated static manifest, dynamic directory traversal, digest/size validation, pin enforcement, conflict diagnosis, and verified export pass |
 
 Provider-specific token counts are intentionally not inferred from byte counts.
 
@@ -40,3 +43,12 @@ Provider-specific token counts are intentionally not inferred from byte counts.
 - Expired session mapped to remote_session_expired with exactly one blocked request: pass
 - Authenticated timeout mapped to discovery_timed_out: pass
 - Daemon config, SQLite, statistics, logs, and result cache sentinel scan: pass
+
+## MCP Skills extension closure
+
+- Static manifest pagination and entry digest: pass
+- Dynamic directory pagination and nested traversal: pass
+- Dynamic directory digest and size preservation: pass
+- Conflicting declarations mark skills unavailable: pass
+- Qualified ambiguous selection and entry digest pin: pass
+- Tampered export fails before writing the affected skill: pass
