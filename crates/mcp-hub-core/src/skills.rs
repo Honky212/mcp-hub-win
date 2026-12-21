@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{HubError, HubErrorCode, HubResult};
+use crate::model::SkillSelection;
 
 const MANIFEST_NAME: &str = ".mcp-hub-manifest.json";
 
@@ -13,7 +14,7 @@ const MANIFEST_NAME: &str = ".mcp-hub-manifest.json";
 pub struct SkillProfile {
     pub name: String,
     #[serde(default)]
-    pub enabled_skills: Vec<String>,
+    pub enabled_skills: Vec<SkillSelection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,9 +71,20 @@ impl SkillExporter {
             profile: profile.name.clone(),
             files: Vec::new(),
         };
+        let mut exported_names = std::collections::HashSet::new();
 
-        for skill_name in &profile.enabled_skills {
+        for selection in &profile.enabled_skills {
+            let skill_name = &selection.name;
             validate_component(skill_name)?;
+            if !exported_names.insert(skill_name.to_ascii_lowercase()) {
+                return Err(HubError::new(
+                    HubErrorCode::SkillConflict,
+                    format!(
+                        "profile {} exports duplicate skill name {skill_name}",
+                        profile.name
+                    ),
+                ));
+            }
             let item = by_name.get(skill_name.as_str()).ok_or_else(|| {
                 HubError::new(
                     HubErrorCode::InvalidArguments,
@@ -271,9 +283,9 @@ impl SkillProfileStore {
         Ok(())
     }
 
-    pub fn enable(&self, profile: &str, skill: &str) -> HubResult<SkillProfile> {
+    pub fn enable(&self, profile: &str, selection: &SkillSelection) -> HubResult<SkillProfile> {
         validate_component(profile)?;
-        validate_component(skill)?;
+        validate_component(&selection.name)?;
         let mut profiles = self.load()?;
         let selected = if let Some(existing) = profiles.iter_mut().find(|item| item.name == profile)
         {
@@ -285,14 +297,28 @@ impl SkillProfileStore {
             });
             profiles.last_mut().expect("just pushed profile")
         };
-        if !selected
-            .enabled_skills
-            .iter()
-            .any(|item| item.eq_ignore_ascii_case(skill))
-        {
-            selected.enabled_skills.push(skill.to_owned());
+        if !selected.enabled_skills.iter().any(|item| item == selection) {
+            selected.enabled_skills.push(selection.clone());
             selected.enabled_skills.sort();
         }
+        let result = selected.clone();
+        self.save(&profiles)?;
+        Ok(result)
+    }
+
+    pub fn disable(&self, profile: &str, selection: &SkillSelection) -> HubResult<SkillProfile> {
+        validate_component(profile)?;
+        let mut profiles = self.load()?;
+        let selected = profiles
+            .iter_mut()
+            .find(|item| item.name == profile)
+            .ok_or_else(|| {
+                HubError::new(
+                    HubErrorCode::InvalidArguments,
+                    format!("unknown skill profile {profile}"),
+                )
+            })?;
+        selected.enabled_skills.retain(|item| item != selection);
         let result = selected.clone();
         self.save(&profiles)?;
         Ok(result)
@@ -324,7 +350,7 @@ mod tests {
             .apply(
                 &SkillProfile {
                     name: "work".into(),
-                    enabled_skills: vec!["alpha".into(), "beta".into()],
+                    enabled_skills: vec![SkillSelection::new("alpha"), SkillSelection::new("beta")],
                 },
                 &available,
             )
@@ -335,7 +361,7 @@ mod tests {
             .apply(
                 &SkillProfile {
                     name: "work".into(),
-                    enabled_skills: vec!["beta".into()],
+                    enabled_skills: vec![SkillSelection::new("beta")],
                 },
                 &available,
             )
@@ -354,5 +380,29 @@ mod tests {
         assert!(validate_relative_path("../escape.txt").is_err());
         assert!(validate_relative_path("CON.txt").is_err());
         assert!(validate_relative_path("references/guide.txt").is_ok());
+    }
+
+    #[test]
+    fn profile_round_trips_qualified_pinned_selection() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SkillProfileStore::new(directory.path().join("profiles.json"));
+        let selection: SkillSelection =
+            "docs:fixture-demo@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .parse()
+                .unwrap();
+        let profile = store.enable("work", &selection).unwrap();
+        assert_eq!(profile.enabled_skills, vec![selection.clone()]);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded[0].enabled_skills[0], selection);
+        let disabled = store.disable("work", &selection).unwrap();
+        assert!(disabled.enabled_skills.is_empty());
+    }
+
+    #[test]
+    fn loads_v01_plain_string_profile() {
+        let profile: SkillProfile =
+            serde_json::from_str(r#"{"name":"work","enabled_skills":["fixture-demo"]}"#).unwrap();
+        assert_eq!(profile.enabled_skills[0].name, "fixture-demo");
+        assert_eq!(profile.enabled_skills[0].server, None);
     }
 }

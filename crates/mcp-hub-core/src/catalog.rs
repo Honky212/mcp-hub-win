@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::error::{HubError, HubErrorCode, HubResult};
 use crate::model::{
     CatalogLimits, CatalogSnapshot, EffectDecision, ItemKind, ResourceRecord, SearchHit,
-    SearchRequest, SkillRecord, ToolRecord,
+    SearchRequest, SkillRecord, SkillSelection, SkillStatus, ToolRecord,
 };
 
 impl CatalogSnapshot {
@@ -66,6 +66,18 @@ impl CatalogSnapshot {
                     name,
                     entry_uri: resource.uri.clone(),
                     description: resource.description.clone(),
+                    frontmatter: Value::Null,
+                    files: vec![crate::model::SkillFileRecord {
+                        uri: resource.uri.clone(),
+                        relative_path: "SKILL.md".into(),
+                        sha256: None,
+                        size: None,
+                        name: Some(resource.name.clone()),
+                        description: resource.description.clone(),
+                        mime_type: resource.mime_type.clone(),
+                    }],
+                    status: crate::model::SkillStatus::Available,
+                    diagnostics: Vec::new(),
                 });
             }
 
@@ -420,61 +432,108 @@ impl CatalogStore {
             .collect()
     }
 
-    pub fn skill_by_name(
-        &self,
-        name: &str,
-    ) -> HubResult<Option<(SkillRecord, Vec<ResourceRecord>)>> {
+    pub fn skill_by_selection(&self, selection: &SkillSelection) -> HubResult<SkillRecord> {
         let connection = self.connection.lock().expect("catalog mutex poisoned");
-        let payload: Option<String> = connection
-            .query_row(
+        let payloads = if let Some(server_id) = &selection.server {
+            let mut statement = connection.prepare(
+                r#"
+                SELECT payload FROM catalog_items
+                WHERE kind = 'skill' AND server_id = ?1
+                  AND name = ?2 COLLATE NOCASE
+                ORDER BY server_id COLLATE NOCASE
+                "#,
+            )?;
+            statement
+                .query_map(params![server_id, selection.name], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            let mut statement = connection.prepare(
                 r#"
                 SELECT payload FROM catalog_items
                 WHERE kind = 'skill' AND name = ?1 COLLATE NOCASE
                 ORDER BY server_id COLLATE NOCASE
-                LIMIT 1
                 "#,
-                [name],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(payload) = payload else {
-            return Ok(None);
+            )?;
+            statement
+                .query_map([selection.name.as_str()], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
         };
-        let skill: SkillRecord = serde_json::from_str(&payload)?;
-        let root = skill
-            .entry_uri
-            .strip_suffix("SKILL.md")
-            .ok_or_else(|| {
+        if payloads.is_empty() {
+            return Err(HubError::new(
+                HubErrorCode::InvalidArguments,
+                format!("unknown skill {}", selection.name),
+            ));
+        }
+        if payloads.len() > 1 {
+            return Err(HubError::new(
+                HubErrorCode::SkillConflict,
+                format!(
+                    "skill {} exists on multiple servers; qualify it as server:skill",
+                    selection.name
+                ),
+            ));
+        }
+        let skill: SkillRecord = serde_json::from_str(&payloads[0])?;
+        if skill.status == SkillStatus::Conflict {
+            return Err(HubError::new(
+                HubErrorCode::SkillConflict,
+                format!(
+                    "skill {}/{} has conflicting manifests: {}",
+                    skill.server_id,
+                    skill.name,
+                    skill.diagnostics.join("; ")
+                ),
+            ));
+        }
+        if let Some(pin) = &selection.sha256 {
+            let entry = skill
+                .files
+                .iter()
+                .find(|file| file.uri == skill.entry_uri)
+                .ok_or_else(|| {
+                    HubError::new(
+                        HubErrorCode::SkillConflict,
+                        format!(
+                            "skill {}/{} does not declare an entry digest",
+                            skill.server_id, skill.name
+                        ),
+                    )
+                })?;
+            let actual = entry.sha256.as_deref().ok_or_else(|| {
                 HubError::new(
-                    HubErrorCode::UpstreamProtocol,
-                    format!("skill {} has a non-standard entry URI", skill.name),
+                    HubErrorCode::SkillConflict,
+                    format!(
+                        "skill {}/{} does not declare an entry digest",
+                        skill.server_id, skill.name
+                    ),
                 )
-            })?
-            .to_owned();
-        let mut statement = connection.prepare(
-            r#"
-            SELECT payload FROM catalog_items
-            WHERE server_id = ?1 AND kind = 'resource'
-              AND stable_key LIKE ?2 ESCAPE '\'
-            ORDER BY stable_key COLLATE NOCASE
-            "#,
-        )?;
-        let escaped = format!(
-            "{}%",
-            root.replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let payloads = statement
-            .query_map(params![skill.server_id, escaped], |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let resources = payloads
-            .into_iter()
-            .map(|payload| serde_json::from_str(&payload).map_err(Into::into))
-            .collect::<HubResult<Vec<ResourceRecord>>>()?;
-        Ok(Some((skill, resources)))
+            })?;
+            if !actual.eq_ignore_ascii_case(pin) {
+                return Err(HubError::new(
+                    HubErrorCode::SkillConflict,
+                    format!(
+                        "skill {}/{} entry digest does not match pin",
+                        skill.server_id, skill.name
+                    ),
+                ));
+            }
+        }
+        Ok(skill)
+    }
+
+    pub fn skill_by_name(&self, name: &str) -> HubResult<Option<SkillRecord>> {
+        match self.skill_by_selection(&SkillSelection::new(name)) {
+            Ok(skill) => Ok(Some(skill)),
+            Err(error)
+                if error.code() == HubErrorCode::InvalidArguments
+                    && error.message().starts_with("unknown skill ") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn set_policy(&self, pattern: &str, decision: EffectDecision) -> HubResult<()> {

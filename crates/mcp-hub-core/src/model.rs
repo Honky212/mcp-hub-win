@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::{HubError, HubErrorCode};
 
@@ -143,12 +145,167 @@ pub struct ResourceRecord {
     pub mime_type: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SkillSelection {
+    pub server: Option<String>,
+    pub name: String,
+    pub sha256: Option<String>,
+}
+
+impl SkillSelection {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            server: None,
+            name: name.into(),
+            sha256: None,
+        }
+    }
+
+    pub fn qualified(server: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            server: Some(server.into()),
+            name: name.into(),
+            sha256: None,
+        }
+    }
+
+    pub fn with_pin(mut self, sha256: impl Into<String>) -> Self {
+        let sha256 = sha256.into();
+        self.sha256 = Some(sha256.strip_prefix("sha256:").unwrap_or(&sha256).to_owned());
+        self
+    }
+}
+
+impl fmt::Display for SkillSelection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(server) = &self.server {
+            write!(formatter, "{server}:")?;
+        }
+        write!(formatter, "{}", self.name)?;
+        if let Some(digest) = &self.sha256 {
+            write!(formatter, "@sha256:{digest}")?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for SkillSelection {
+    type Err = HubError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        if input.is_empty() || input.chars().any(char::is_whitespace) {
+            return Err(invalid_selection(input));
+        }
+        let (identity, digest) = match input.split_once('@') {
+            Some((identity, pin)) => {
+                if pin.contains('@') {
+                    return Err(invalid_selection(input));
+                }
+                let digest = pin
+                    .strip_prefix("sha256:")
+                    .ok_or_else(|| invalid_selection(input))?;
+                if digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                {
+                    return Err(invalid_selection(input));
+                }
+                (identity, Some(digest.to_owned()))
+            }
+            None => (input, None),
+        };
+        let (server, name) = match identity.split_once(':') {
+            Some((server, name)) => {
+                if name.contains(':') || !valid_server_id(server) {
+                    return Err(invalid_selection(input));
+                }
+                (Some(server.to_owned()), name)
+            }
+            None => (None, identity),
+        };
+        if !valid_skill_name(name) {
+            return Err(invalid_selection(input));
+        }
+        Ok(Self {
+            server,
+            name: name.to_owned(),
+            sha256: digest,
+        })
+    }
+}
+
+impl Serialize for SkillSelection {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for SkillSelection {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        value.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+fn invalid_selection(input: &str) -> HubError {
+    HubError::new(
+        HubErrorCode::InvalidArguments,
+        format!("invalid skill selection {input:?}"),
+    )
+}
+
+fn valid_server_id(server: &str) -> bool {
+    !server.is_empty()
+        && server.len() <= 64
+        && server.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+
+fn valid_skill_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.ends_with([' ', '.'])
+        && !name
+            .chars()
+            .any(|character| character.is_control() || "/\\:*?\"<>|".contains(character))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillFileRecord {
+    pub uri: String,
+    pub relative_path: String,
+    pub sha256: Option<String>,
+    pub size: Option<u64>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillStatus {
+    #[default]
+    Available,
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillRecord {
     pub server_id: String,
     pub name: String,
     pub entry_uri: String,
     pub description: Option<String>,
+    #[serde(default)]
+    pub frontmatter: serde_json::Value,
+    #[serde(default)]
+    pub files: Vec<SkillFileRecord>,
+    #[serde(default)]
+    pub status: SkillStatus,
+    #[serde(default)]
+    pub diagnostics: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

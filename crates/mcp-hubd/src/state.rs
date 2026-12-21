@@ -95,7 +95,9 @@ impl AppState {
                 (reply(result), false)
             }
             RpcRequest::SkillProfileEnable { profile, skill } => {
-                let result = self.profile_store.enable(&profile, &skill);
+                let result = skill
+                    .parse()
+                    .and_then(|selection| self.profile_store.enable(&profile, &selection));
                 (reply(result), false)
             }
             RpcRequest::SkillProfileList => (reply(self.profile_store.load()), false),
@@ -331,14 +333,8 @@ impl AppState {
                     )
                 })?;
             let mut items = Vec::new();
-            for skill_name in &profile.enabled_skills {
-                let (skill, resources) =
-                    self.catalog.skill_by_name(skill_name)?.ok_or_else(|| {
-                        HubError::new(
-                            HubErrorCode::InvalidArguments,
-                            format!("skill {skill_name} is not in the catalog"),
-                        )
-                    })?;
+            for selection in &profile.enabled_skills {
+                let skill = self.catalog.skill_by_selection(selection)?;
                 let session = self
                     .sessions
                     .read()
@@ -358,30 +354,15 @@ impl AppState {
                         .ok_or_else(|| unknown_server(&skill.server_id))?
                         .timeout_ms(),
                 );
-                let root = skill
-                    .entry_uri
-                    .strip_suffix("SKILL.md")
-                    .unwrap_or(&skill.entry_uri)
-                    .to_owned();
                 let mut files = Vec::new();
-                for resource in resources {
-                    let relative = resource
-                        .uri
-                        .strip_prefix(&root)
-                        .ok_or_else(|| {
-                            HubError::new(
-                                HubErrorCode::InvalidSkillPath,
-                                "skill resource escaped its root URI",
-                            )
-                        })?
-                        .replace('\\', "/");
-                    let response = session.read_resource(&resource.uri, timeout).await?;
+                for file in &skill.files {
+                    let response = session.read_resource(&file.uri, timeout).await?;
                     let bytes = single_resource_bytes(&response.contents)?;
                     files.push(SkillExportFile {
-                        relative_path: relative,
+                        relative_path: file.relative_path.clone(),
                         bytes,
-                        expected_sha256: None,
-                        expected_size: None,
+                        expected_sha256: file.sha256.clone(),
+                        expected_size: file.size,
                     });
                 }
                 items.push(SkillExportItem {
