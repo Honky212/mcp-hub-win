@@ -4,10 +4,12 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use mcp_hub_core::{
-    CatalogStore, ConfigStore, EffectDecision, HubError, HubErrorCode, HubResult,
-    InvocationService, ItemKind, OutputBudget, PolicyEngine, RpcReply, RpcRequest, Rule,
-    SecretStore, ServerConfig, ServerSupervisor, SkillExportFile, SkillExportItem, SkillExporter,
-    SkillProfileStore, ToolInvocation, WindowsCredentialStore, bound_json,
+    ApprovalCaller, ApprovalOperation, CatalogStore, ConfigStore, DEFAULT_APPROVAL_TTL_MS,
+    DEFAULT_PROFILE, EffectDecision, HubError, HubErrorCode, HubResult, InvocationService,
+    ItemKind, OutputBudget, PolicyEngine, PolicyProfile, RpcReply, RpcRequest, Rule, SecretStore,
+    ServerConfig, ServerSupervisor, SkillExportFile, SkillExportItem, SkillExporter,
+    SkillProfileStore, ToolInvocation, WindowsCredentialStore, approval_arguments_digest,
+    bound_json, normalize_workspace_path, workspace_key,
 };
 use rmcp::model::ResourceContents;
 use serde_json::{Value, json};
@@ -106,8 +108,11 @@ impl AppState {
                 }
                 (reply(result), false)
             }
-            RpcRequest::ToolInspect { reference } => {
-                let result = self.tool_inspect(&reference);
+            RpcRequest::ToolInspect {
+                reference,
+                workspace,
+            } => {
+                let result = self.tool_inspect(&reference, workspace);
                 if result.is_ok() {
                     let _ = self.catalog.increment_stat("tool_inspects", 1);
                 }
@@ -116,11 +121,20 @@ impl AppState {
             RpcRequest::ToolCall {
                 reference,
                 arguments,
-                approved,
+                approval_token,
                 budget,
+                workspace,
+                caller,
             } => {
                 let reply = self
-                    .tool_call(&reference, arguments, approved, budget)
+                    .tool_call(
+                        &reference,
+                        arguments,
+                        approval_token,
+                        budget,
+                        workspace,
+                        caller,
+                    )
                     .await;
                 (reply, false)
             }
@@ -134,6 +148,69 @@ impl AppState {
                     .set_policy(&pattern, decision)
                     .map(|_| json!({"pattern": pattern, "decision": decision}));
                 (reply(result), false)
+            }
+            RpcRequest::PolicyProfileList => (reply(self.catalog.list_policy_profiles()), false),
+            RpcRequest::PolicyProfileSet {
+                name,
+                default_decision,
+            } => (reply(self.catalog.set_policy_profile(&name, default_decision)), false),
+            RpcRequest::PolicyProfileDelete { name } => {
+                (reply(self.catalog.delete_policy_profile(&name).map(|_| json!({"deleted": name}))), false)
+            }
+            RpcRequest::PolicyRuleSet {
+                profile,
+                pattern,
+                decision,
+            } => (
+                reply(
+                    self.catalog
+                        .set_profile_rule(&profile, &pattern, decision)
+                        .map(|_| json!({"profile": profile, "pattern": pattern, "decision": decision})),
+                ),
+                false,
+            ),
+            RpcRequest::PolicyRuleRemove { profile, pattern } => (
+                reply(
+                    self.catalog
+                        .remove_profile_rule(&profile, &pattern)
+                        .map(|_| json!({"profile": profile, "pattern": pattern, "removed": true})),
+                ),
+                false,
+            ),
+            RpcRequest::WorkspaceBind { profile, path } => {
+                (reply(self.workspace_bind(&profile, &path)), false)
+            }
+            RpcRequest::WorkspaceUnbind { path } => {
+                (reply(self.workspace_unbind(&path)), false)
+            }
+            RpcRequest::WorkspaceList => (
+                reply(
+                    self.catalog
+                        .list_workspace_bindings()
+                        .map(|bindings| json!({"workspaces": bindings})),
+                ),
+                false,
+            ),
+            RpcRequest::WorkspaceResolve { path } => {
+                (reply(self.workspace_resolve(&path)), false)
+            }
+            RpcRequest::ApprovalDecide {
+                request_id,
+                verdict,
+                approver,
+                approval_method,
+            } => (
+                reply(self.catalog.decide_approval(
+                    &request_id,
+                    verdict,
+                    approver,
+                    approval_method,
+                    crate::scheduler::current_unix_ms(),
+                )),
+                false,
+            ),
+            RpcRequest::ApprovalList { limit } => {
+                (reply(self.catalog.list_approval_audit(limit)), false)
             }
             RpcRequest::SkillProfileEnable { profile, skill } => {
                 let result = skill
@@ -457,7 +534,7 @@ impl AppState {
         }))
     }
 
-    fn tool_inspect(&self, reference: &str) -> HubResult<Value> {
+    fn tool_inspect(&self, reference: &str, workspace: Option<String>) -> HubResult<Value> {
         let (server_id, name) = reference.split_once('/').ok_or_else(|| {
             HubError::new(
                 HubErrorCode::InvalidArguments,
@@ -465,6 +542,9 @@ impl AppState {
             )
         })?;
         let tool = self.catalog.inspect_tool(server_id, name)?;
+        let workspace = normalize_workspace_context(workspace)?;
+        let (profile, policy) = self.policy_for_workspace(workspace.as_deref())?;
+        let decision = policy.decide(server_id, name, tool.read_only_hint.unwrap_or(false));
         Ok(json!({
             "reference": reference,
             "name": tool.name,
@@ -472,7 +552,9 @@ impl AppState {
             "input_schema": tool.input_schema,
             "output_schema": tool.output_schema,
             "read_only_hint": tool.read_only_hint,
-            "policy": self.policy().decide(server_id, name, tool.read_only_hint.unwrap_or(false)),
+            "policy": decision,
+            "profile": profile.name,
+            "workspace": workspace,
             "usage": {
                 "cli": format!("mcp-hub call {reference} --arguments '{{\"key\":\"value\"}}'")
             }
@@ -483,12 +565,24 @@ impl AppState {
         &self,
         reference: &str,
         arguments: Value,
-        approved: bool,
+        approval_token: Option<String>,
         budget: Option<OutputBudget>,
+        workspace: Option<String>,
+        caller: ApprovalCaller,
     ) -> RpcReply {
         let result = async {
             let (server_id, tool_name) = split_reference(reference)?;
             let tool = self.catalog.inspect_tool(server_id, tool_name)?;
+            if arguments.as_object().is_none() {
+                return Err(HubError::new(
+                    HubErrorCode::InvalidArguments,
+                    "tool arguments must be a JSON object",
+                ));
+            }
+            let workspace = normalize_workspace_context(workspace)?;
+            let (profile, policy) = self.policy_for_workspace(workspace.as_deref())?;
+            let read_only_hint = tool.read_only_hint.unwrap_or(false);
+            let decision = policy.decide(server_id, tool_name, read_only_hint);
             let config = self.config_store.load()?;
             let server_config = config
                 .server(server_id)
@@ -511,16 +605,60 @@ impl AppState {
                         format!("server {server_id} has no active session; refresh it first"),
                     )
                 })?;
-            let invocation = InvocationService::new(
-                self.policy(),
-                budget.unwrap_or_default(),
-                self.cache_dir.clone(),
-            );
+            let operation = ApprovalOperation {
+                requester: caller,
+                server_id: server_id.into(),
+                tool_name: tool_name.into(),
+                arguments_digest: approval_arguments_digest(&arguments),
+                workspace: workspace.clone(),
+                profile: profile.name.clone(),
+            };
+            let approved = match decision {
+                EffectDecision::Deny => {
+                    return Err(HubError::new(
+                        HubErrorCode::PolicyDenied,
+                        format!("policy denies {server_id}/{tool_name}"),
+                    ));
+                }
+                EffectDecision::Allow => true,
+                EffectDecision::Confirm => {
+                    if let Some(token) = approval_token.as_deref() {
+                        self.catalog.consume_approval(
+                            token,
+                            &operation,
+                            crate::scheduler::current_unix_ms(),
+                        )?;
+                        true
+                    } else {
+                        let ticket = self.catalog.create_approval(
+                            &operation,
+                            crate::scheduler::current_unix_ms(),
+                            DEFAULT_APPROVAL_TTL_MS,
+                        )?;
+                        return Err(HubError::new(
+                            HubErrorCode::ApprovalRequired,
+                            format!("tool {server_id}/{tool_name} requires confirmation"),
+                        )
+                        .with_details(json!({
+                            "kind": "approval_required",
+                            "approval_id": ticket.request_id,
+                            "expires_at_ms": ticket.expires_at_ms,
+                            "reference": format!("{server_id}/{tool_name}"),
+                            "arguments_digest": operation.arguments_digest,
+                            "workspace": workspace,
+                            "profile": profile.name,
+                            "policy": "confirm"
+                        })));
+                    }
+                }
+            };
+            let invocation =
+                InvocationService::new(policy, budget.unwrap_or_default(), self.cache_dir.clone());
             let envelope = invocation
                 .call(ToolInvocation {
                     server: &session,
                     tool_name,
-                    read_only_hint: tool.read_only_hint.unwrap_or(false),
+                    read_only_hint,
                     arguments,
                     approved,
                     budget,
@@ -658,6 +796,42 @@ impl AppState {
         }))
     }
 
+    fn workspace_bind(&self, profile: &str, path: &str) -> HubResult<Value> {
+        let display = normalize_workspace_path(std::path::Path::new(path))?;
+        let key = workspace_key(&display);
+        let binding = self.catalog.bind_workspace(&key, &display, profile)?;
+        Ok(json!({
+            "path": binding.path,
+            "profile": binding.profile,
+            "bound": true
+        }))
+    }
+
+    fn workspace_unbind(&self, path: &str) -> HubResult<Value> {
+        let key = normalize_workspace_path(std::path::Path::new(path))
+            .map(|display| workspace_key(&display))
+            .unwrap_or_else(|_| workspace_key(path));
+        let removed = self.catalog.unbind_workspace(&key)?;
+        Ok(json!({
+            "path": path,
+            "removed": removed
+        }))
+    }
+
+    fn workspace_resolve(&self, path: &str) -> HubResult<Value> {
+        let workspace = normalize_workspace_path(std::path::Path::new(path))?;
+        let profile_name = self
+            .catalog
+            .resolve_profile_for_workspace(&workspace_key(&workspace))?;
+        let profile = self.catalog.policy_profile(&profile_name)?;
+        Ok(json!({
+            "workspace": workspace,
+            "profile": profile.name,
+            "default_decision": profile.default_decision,
+            "rules": profile.rules
+        }))
+    }
+
     fn doctor(&self) -> HubResult<Value> {
         let config = self.config_store.load()?;
         let servers = self.server_status(None)?;
@@ -682,19 +856,31 @@ impl AppState {
         }))
     }
 
-    fn policy(&self) -> PolicyEngine {
-        let rules = self
-            .catalog
-            .policy_rules()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(pattern, decision)| match decision {
-                EffectDecision::Allow => Some(Rule::allow(pattern)),
-                EffectDecision::Deny => Some(Rule::deny(pattern)),
-                EffectDecision::Confirm => None,
-            });
-        PolicyEngine::from_rules(rules)
+    fn policy_for_workspace(
+        &self,
+        workspace: Option<&str>,
+    ) -> HubResult<(PolicyProfile, PolicyEngine)> {
+        let profile_name = match workspace {
+            Some(workspace) => self
+                .catalog
+                .resolve_profile_for_workspace(&workspace_key(workspace))?,
+            None => DEFAULT_PROFILE.into(),
+        };
+        let profile = self.catalog.policy_profile(&profile_name)?;
+        let rules = profile.rules.iter().map(|rule| match rule.decision {
+            EffectDecision::Allow => Rule::allow(rule.pattern.clone()),
+            EffectDecision::Confirm => Rule::confirm(rule.pattern.clone()),
+            EffectDecision::Deny => Rule::deny(rule.pattern.clone()),
+        });
+        let policy = PolicyEngine::from_rules(rules).with_default(profile.default_decision);
+        Ok((profile, policy))
     }
+}
+
+fn normalize_workspace_context(workspace: Option<String>) -> HubResult<Option<String>> {
+    workspace
+        .map(|path| normalize_workspace_path(std::path::Path::new(&path)))
+        .transpose()
 }
 
 fn reply<T: serde::Serialize>(result: HubResult<T>) -> RpcReply {
@@ -1040,8 +1226,10 @@ mod tests {
             .handle(RpcRequest::ToolCall {
                 reference: "http-fixture/fixture_search".into(),
                 arguments: json!({"query": "guide"}),
-                approved: true,
+                approval_token: None,
                 budget: None,
+                workspace: None,
+                caller: ApprovalCaller::Cli,
             })
             .await;
         assert_eq!(
@@ -1101,13 +1289,19 @@ mod tests {
             .await;
         assert!(refresh_reply.error.is_none(), "{:?}", refresh_reply.error);
         assert_eq!(refresh_reply.result.unwrap()["tools"], 3);
+        state
+            .catalog
+            .set_policy("http-fixture/*", EffectDecision::Allow)
+            .unwrap();
 
         let (search_reply, _) = state
             .handle(RpcRequest::ToolCall {
                 reference: "http-fixture/fixture_search".into(),
                 arguments: json!({"query": "guide"}),
-                approved: true,
+                approval_token: None,
                 budget: None,
+                workspace: None,
+                caller: ApprovalCaller::Cli,
             })
             .await;
         assert!(search_reply.error.is_none(), "{:?}", search_reply.error);
@@ -1120,11 +1314,13 @@ mod tests {
             .handle(RpcRequest::ToolCall {
                 reference: "http-fixture/fixture_large".into(),
                 arguments: json!({"items": 20_000}),
-                approved: true,
+                approval_token: None,
                 budget: Some(OutputBudget {
                     max_bytes: 1_024,
                     max_items: 2,
                 }),
+                workspace: None,
+                caller: ApprovalCaller::Cli,
             })
             .await;
         assert!(large_reply.error.is_none(), "{:?}", large_reply.error);
@@ -1208,6 +1404,198 @@ mod tests {
                 file.display()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_profile_and_one_time_approval_gate_end_to_end() {
+        let daemon_root = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let fixture = mcp_hub_fixture::spawn_http(
+            mcp_hub_fixture::Fixture::new("http-fixture", 3),
+            "fixture-token",
+            "127.0.0.1:0".parse().unwrap(),
+            mcp_hub_fixture::HttpAuthMode::Validate,
+            false,
+        )
+        .await
+        .unwrap();
+        let secrets = Arc::new(MemorySecretStore::default());
+        secrets.set("mcp-hub/policy-test", "fixture-token").unwrap();
+        let state = AppState::open_with_secrets(daemon_root.path(), secrets).unwrap();
+        let mut config = Config::default();
+        config
+            .upsert_server(ServerConfig::Http {
+                id: "http-fixture".into(),
+                url: fixture.endpoint().into(),
+                credential_ref: Some("mcp-hub/policy-test".into()),
+                enabled: true,
+                timeout_ms: 5_000,
+                allow_insecure_localhost: true,
+            })
+            .unwrap();
+        state.config_store.save(&config).unwrap();
+        let (refresh, _) = state
+            .handle(RpcRequest::ServerRefresh {
+                server_id: "http-fixture".into(),
+            })
+            .await;
+        assert!(refresh.error.is_none(), "{:?}", refresh.error);
+
+        let workspace_path = workspace.path().to_string_lossy().into_owned();
+        let (profile, _) = state
+            .handle(RpcRequest::PolicyProfileSet {
+                name: "project".into(),
+                default_decision: EffectDecision::Deny,
+            })
+            .await;
+        assert!(profile.error.is_none(), "{:?}", profile.error);
+        let (rule, _) = state
+            .handle(RpcRequest::PolicyRuleSet {
+                profile: "project".into(),
+                pattern: "http-fixture/fixture_write".into(),
+                decision: EffectDecision::Confirm,
+            })
+            .await;
+        assert!(rule.error.is_none(), "{:?}", rule.error);
+        let (bound, _) = state
+            .handle(RpcRequest::WorkspaceBind {
+                profile: "project".into(),
+                path: workspace_path.clone(),
+            })
+            .await;
+        assert!(bound.error.is_none(), "{:?}", bound.error);
+
+        let (search, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_search".into(),
+                arguments: json!({"query": "guide"}),
+                approval_token: None,
+                budget: None,
+                workspace: Some(workspace_path.clone()),
+                caller: ApprovalCaller::Cli,
+            })
+            .await;
+        assert_eq!(
+            search.error.as_ref().map(HubError::code),
+            Some(HubErrorCode::PolicyDenied)
+        );
+
+        let arguments = json!({"value": "approved-once"});
+        let (pending, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_write".into(),
+                arguments: arguments.clone(),
+                approval_token: None,
+                budget: None,
+                workspace: Some(workspace_path.clone()),
+                caller: ApprovalCaller::Cli,
+            })
+            .await;
+        assert_eq!(
+            pending.error.as_ref().map(HubError::code),
+            Some(HubErrorCode::ApprovalRequired)
+        );
+        let request_id = pending.error.unwrap().details().unwrap()["approval_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (decided, _) = state
+            .handle(RpcRequest::ApprovalDecide {
+                request_id,
+                verdict: mcp_hub_core::ApprovalVerdict::Approve,
+                approver: ApprovalCaller::Cli,
+                approval_method: mcp_hub_core::ApprovalMethod::CliApprovedFlag,
+            })
+            .await;
+        let token = decided.result.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (called, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_write".into(),
+                arguments: arguments.clone(),
+                approval_token: Some(token.clone()),
+                budget: None,
+                workspace: Some(workspace_path.clone()),
+                caller: ApprovalCaller::Cli,
+            })
+            .await;
+        assert!(called.error.is_none(), "{:?}", called.error);
+        assert_eq!(called.result.unwrap()["preview"]["written"], true);
+
+        let (reused, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_write".into(),
+                arguments,
+                approval_token: Some(token),
+                budget: None,
+                workspace: Some(workspace_path.clone()),
+                caller: ApprovalCaller::Cli,
+            })
+            .await;
+        assert_eq!(
+            reused.error.as_ref().map(HubError::code),
+            Some(HubErrorCode::ApprovalInvalid)
+        );
+
+        let blocked_arguments = json!({"value": "must-not-run"});
+        let (pending, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_write".into(),
+                arguments: blocked_arguments.clone(),
+                approval_token: None,
+                budget: None,
+                workspace: Some(workspace_path.clone()),
+                caller: ApprovalCaller::Cli,
+            })
+            .await;
+        let request_id = pending.error.unwrap().details().unwrap()["approval_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (decided, _) = state
+            .handle(RpcRequest::ApprovalDecide {
+                request_id,
+                verdict: mcp_hub_core::ApprovalVerdict::Approve,
+                approver: ApprovalCaller::Cli,
+                approval_method: mcp_hub_core::ApprovalMethod::CliApprovedFlag,
+            })
+            .await;
+        let token = decided.result.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        state
+            .catalog
+            .set_profile_rule(
+                "project",
+                "http-fixture/fixture_write",
+                EffectDecision::Deny,
+            )
+            .unwrap();
+        let (denied, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_write".into(),
+                arguments: blocked_arguments,
+                approval_token: Some(token),
+                budget: None,
+                workspace: Some(workspace_path),
+                caller: ApprovalCaller::Cli,
+            })
+            .await;
+        assert_eq!(
+            denied.error.as_ref().map(HubError::code),
+            Some(HubErrorCode::PolicyDenied)
+        );
+
+        let audit = serde_json::to_string(&state.catalog.list_approval_audit(50).unwrap()).unwrap();
+        assert!(audit.contains("issued"));
+        assert!(audit.contains("consumed"));
+        assert!(audit.contains("rejected_reused"));
+        assert!(!audit.contains("must-not-run"));
+        drop(state);
+        fixture.stop().await.unwrap();
     }
 
     fn files_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {

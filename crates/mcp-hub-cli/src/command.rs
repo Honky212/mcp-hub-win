@@ -7,6 +7,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 pub struct Cli {
     #[arg(long, global = true)]
     pub data_root: Option<PathBuf>,
+    #[arg(long, global = true)]
+    pub workspace: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -52,6 +54,14 @@ pub enum Command {
     Policy {
         #[command(subcommand)]
         command: PolicyCommand,
+    },
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceCommand,
+    },
+    Approval {
+        #[command(subcommand)]
+        command: ApprovalCommand,
     },
     Skills {
         #[command(subcommand)]
@@ -135,6 +145,67 @@ pub enum PolicyCommand {
         pattern: String,
         #[arg(value_enum)]
         decision: DecisionArg,
+    },
+    Profile {
+        #[command(subcommand)]
+        command: PolicyProfileCommand,
+    },
+    Rule {
+        #[command(subcommand)]
+        command: PolicyRuleCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PolicyProfileCommand {
+    List,
+    Set {
+        name: String,
+        #[arg(long, value_enum)]
+        default: DecisionArg,
+    },
+    Delete {
+        name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PolicyRuleCommand {
+    Set {
+        profile: String,
+        pattern: String,
+        #[arg(value_enum)]
+        decision: DecisionArg,
+    },
+    Remove {
+        profile: String,
+        pattern: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkspaceCommand {
+    Bind {
+        profile: String,
+        #[arg(long)]
+        path: PathBuf,
+    },
+    Unbind {
+        #[arg(long)]
+        path: PathBuf,
+    },
+    List,
+    Resolve {
+        #[arg(long)]
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ApprovalCommand {
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
     },
 }
 

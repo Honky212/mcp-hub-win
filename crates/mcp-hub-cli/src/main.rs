@@ -6,14 +6,16 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use command::{
-    AuthCommand, Cli, ClientCommand, Command, DaemonCommand, DecisionArg, MaintenanceCommand,
-    PolicyCommand, ScheduleCommand, ServerAddArgs, ServerCommand, ServerUpdateArgs, SkillsCommand,
-    StorageCommand,
+    ApprovalCommand, AuthCommand, Cli, ClientCommand, Command, DaemonCommand, DecisionArg,
+    MaintenanceCommand, PolicyCommand, PolicyProfileCommand, PolicyRuleCommand, ScheduleCommand,
+    ServerAddArgs, ServerCommand, ServerUpdateArgs, SkillsCommand, StorageCommand,
+    WorkspaceCommand,
 };
 use mcp_hub_core::{
-    EffectDecision, HubError, HubErrorCode, ItemKind, OutputBudget, RefreshSchedule, RpcRequest,
-    SearchRequest, SecretStore, ServerConfig, ServerTransportUpdate, ServerUpdate, SkillSelection,
-    StoragePolicy, WindowsCredentialStore, default_data_root, ensure_daemon_running, send_rpc,
+    ApprovalCaller, ApprovalMethod, ApprovalVerdict, EffectDecision, HubError, HubErrorCode,
+    ItemKind, OutputBudget, RefreshSchedule, RpcRequest, SearchRequest, SecretStore, ServerConfig,
+    ServerTransportUpdate, ServerUpdate, SkillSelection, StoragePolicy, WindowsCredentialStore,
+    default_data_root, ensure_daemon_running, send_rpc,
 };
 use serde_json::{Value, json};
 
@@ -41,6 +43,14 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), HubError> {
     let cli = Cli::parse();
     let data_root = cli.data_root.unwrap_or_else(default_data_root);
+    let workspace = cli
+        .workspace
+        .map(|path| cli_absolute_path(&path))
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        });
     match cli.command {
         Command::Auth { command } => run_auth(command),
         Command::Server { command } => {
@@ -104,9 +114,16 @@ async fn run() -> Result<(), HubError> {
                 .await?,
             )
         }
-        Command::Inspect { reference } => {
-            print_value(auto_rpc(&data_root, RpcRequest::ToolInspect { reference }).await?)
-        }
+        Command::Inspect { reference } => print_value(
+            auto_rpc(
+                &data_root,
+                RpcRequest::ToolInspect {
+                    reference,
+                    workspace: workspace.clone(),
+                },
+            )
+            .await?,
+        ),
         Command::Call {
             reference,
             arguments,
@@ -122,6 +139,7 @@ async fn run() -> Result<(), HubError> {
                 approved,
                 max_bytes,
                 max_items,
+                workspace,
             )
             .await
         }
@@ -140,14 +158,90 @@ async fn run() -> Result<(), HubError> {
         ),
         Command::Policy { command } => match command {
             PolicyCommand::Set { pattern, decision } => {
-                let decision = match decision {
-                    DecisionArg::Allow => EffectDecision::Allow,
-                    DecisionArg::Confirm => EffectDecision::Confirm,
-                    DecisionArg::Deny => EffectDecision::Deny,
-                };
+                let decision = effect_decision(decision);
                 print_value(
                     auto_rpc(&data_root, RpcRequest::PolicySet { pattern, decision }).await?,
                 )
+            }
+            PolicyCommand::Profile { command } => match command {
+                PolicyProfileCommand::List => {
+                    print_value(auto_rpc(&data_root, RpcRequest::PolicyProfileList).await?)
+                }
+                PolicyProfileCommand::Set { name, default } => print_value(
+                    auto_rpc(
+                        &data_root,
+                        RpcRequest::PolicyProfileSet {
+                            name,
+                            default_decision: effect_decision(default),
+                        },
+                    )
+                    .await?,
+                ),
+                PolicyProfileCommand::Delete { name } => print_value(
+                    auto_rpc(&data_root, RpcRequest::PolicyProfileDelete { name }).await?,
+                ),
+            },
+            PolicyCommand::Rule { command } => match command {
+                PolicyRuleCommand::Set {
+                    profile,
+                    pattern,
+                    decision,
+                } => print_value(
+                    auto_rpc(
+                        &data_root,
+                        RpcRequest::PolicyRuleSet {
+                            profile,
+                            pattern,
+                            decision: effect_decision(decision),
+                        },
+                    )
+                    .await?,
+                ),
+                PolicyRuleCommand::Remove { profile, pattern } => print_value(
+                    auto_rpc(
+                        &data_root,
+                        RpcRequest::PolicyRuleRemove { profile, pattern },
+                    )
+                    .await?,
+                ),
+            },
+        },
+        Command::Workspace { command } => match command {
+            WorkspaceCommand::Bind { profile, path } => print_value(
+                auto_rpc(
+                    &data_root,
+                    RpcRequest::WorkspaceBind {
+                        profile,
+                        path: cli_absolute_path(&path),
+                    },
+                )
+                .await?,
+            ),
+            WorkspaceCommand::Unbind { path } => print_value(
+                auto_rpc(
+                    &data_root,
+                    RpcRequest::WorkspaceUnbind {
+                        path: cli_absolute_path(&path),
+                    },
+                )
+                .await?,
+            ),
+            WorkspaceCommand::List => {
+                print_value(auto_rpc(&data_root, RpcRequest::WorkspaceList).await?)
+            }
+            WorkspaceCommand::Resolve { path } => print_value(
+                auto_rpc(
+                    &data_root,
+                    RpcRequest::WorkspaceResolve {
+                        path: cli_absolute_path(&path),
+                    },
+                )
+                .await?,
+            ),
+        },
+        Command::Approval { command } => match command {
+            ApprovalCommand::List { limit } => {
+                print_value(auto_rpc(&data_root, RpcRequest::ApprovalList { limit }).await?)
             }
         },
         Command::Skills { command } => match command {
@@ -457,9 +551,10 @@ async fn run_call(
     data_root: &Path,
     reference: String,
     arguments: Option<String>,
-    mut approved: bool,
+    approved: bool,
     max_bytes: Option<usize>,
     max_items: Option<usize>,
+    workspace: Option<String>,
 ) -> Result<(), HubError> {
     let arguments: Value = match arguments {
         Some(text) => serde_json::from_str(&text)?,
@@ -474,33 +569,115 @@ async fn run_call(
     } else {
         None
     };
+    let mut approval_token = None;
     loop {
         let request = RpcRequest::ToolCall {
             reference: reference.clone(),
             arguments: arguments.clone(),
-            approved,
+            approval_token: approval_token.clone(),
             budget,
+            workspace: workspace.clone(),
+            caller: ApprovalCaller::Cli,
         };
         match auto_rpc(data_root, request).await {
             Ok(value) => return print_value(value),
-            Err(error)
-                if error.code() == HubErrorCode::ApprovalRequired
-                    && !approved
-                    && std::io::IsTerminal::is_terminal(&std::io::stdin()) =>
-            {
-                eprint!("Allow {} to run with side effects? [y/N] ", reference);
-                let mut answer = String::new();
-                std::io::stdin()
-                    .read_line(&mut answer)
-                    .map_err(HubError::from)?;
-                if !answer.trim().eq_ignore_ascii_case("y") {
+            Err(error) if error.code() == HubErrorCode::ApprovalRequired => {
+                let request_id = approval_id(&error)?;
+                let (verdict, method) = if approved {
+                    (ApprovalVerdict::Approve, ApprovalMethod::CliApprovedFlag)
+                } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                    let details = error.details();
+                    let profile = details
+                        .and_then(|value| value.get("profile"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("default");
+                    let digest = details
+                        .and_then(|value| value.get("arguments_digest"))
+                        .and_then(Value::as_str)
+                        .map(|digest| format!("sha256:{}…", &digest[..digest.len().min(12)]))
+                        .unwrap_or_else(|| "unknown arguments digest".into());
+                    eprint!(
+                        "Allow {} with profile {} and {} to run? [y/N] ",
+                        reference, profile, digest
+                    );
+                    let mut answer = String::new();
+                    std::io::stdin()
+                        .read_line(&mut answer)
+                        .map_err(HubError::from)?;
+                    let approve = answer.trim().eq_ignore_ascii_case("y");
+                    (
+                        if approve {
+                            ApprovalVerdict::Approve
+                        } else {
+                            ApprovalVerdict::Deny
+                        },
+                        ApprovalMethod::CliInteractive,
+                    )
+                } else {
+                    return Err(error);
+                };
+                let decision = auto_rpc(
+                    data_root,
+                    RpcRequest::ApprovalDecide {
+                        request_id,
+                        verdict,
+                        approver: ApprovalCaller::Cli,
+                        approval_method: method,
+                    },
+                )
+                .await?;
+                if verdict == ApprovalVerdict::Deny {
                     return Err(error);
                 }
-                approved = true;
+                approval_token = Some(
+                    decision
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            HubError::new(
+                                HubErrorCode::ApprovalInvalid,
+                                "daemon did not return an approval token",
+                            )
+                        })?
+                        .to_owned(),
+                );
             }
             Err(error) => return Err(error),
         }
     }
+}
+
+fn approval_id(error: &HubError) -> Result<String, HubError> {
+    error
+        .details()
+        .and_then(|details| details.get("approval_id"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| {
+            HubError::new(
+                HubErrorCode::ApprovalInvalid,
+                "approval_required error did not include an approval_id",
+            )
+        })
+}
+
+fn effect_decision(decision: DecisionArg) -> EffectDecision {
+    match decision {
+        DecisionArg::Allow => EffectDecision::Allow,
+        DecisionArg::Confirm => EffectDecision::Confirm,
+        DecisionArg::Deny => EffectDecision::Deny,
+    }
+}
+
+fn cli_absolute_path(path: &Path) -> String {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|directory| directory.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    absolute.to_string_lossy().into_owned()
 }
 
 fn print_value(value: Value) -> Result<(), HubError> {
@@ -516,5 +693,16 @@ async fn auto_rpc(data_root: &Path, request: RpcRequest) -> Result<Value, HubErr
             send_rpc(data_root, request).await
         }
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_cli_workspace_is_resolved_before_rpc() {
+        let path = cli_absolute_path(Path::new("."));
+        assert!(Path::new(&path).is_absolute());
     }
 }

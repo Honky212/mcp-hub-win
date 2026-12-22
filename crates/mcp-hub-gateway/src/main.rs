@@ -2,8 +2,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use mcp_hub_core::{
-    HubError, HubErrorCode, ItemKind, OutputBudget, RpcRequest, SearchRequest, default_data_root,
-    ensure_daemon_running, send_rpc,
+    ApprovalCaller, HubError, HubErrorCode, ItemKind, OutputBudget, RpcRequest, SearchRequest,
+    default_data_root, ensure_daemon_running, send_rpc,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -110,8 +110,12 @@ impl ServerHandler for Gateway {
             let arguments = request.arguments.unwrap_or_default();
             let rpc = match request.name.as_ref() {
                 "hub_search" => search_request(&arguments).map(RpcRequest::CatalogSearch),
-                "hub_inspect" => required_string(&arguments, "reference")
-                    .map(|reference| RpcRequest::ToolInspect { reference }),
+                "hub_inspect" => required_string(&arguments, "reference").map(|reference| {
+                    RpcRequest::ToolInspect {
+                        reference,
+                        workspace: workspace_context(),
+                    }
+                }),
                 "hub_call" => {
                     let reference = required_string(&arguments, "reference");
                     let tool_arguments = arguments
@@ -123,8 +127,10 @@ impl ServerHandler for Gateway {
                         (Ok(reference), Ok(arguments), Ok(budget)) => Ok(RpcRequest::ToolCall {
                             reference,
                             arguments,
-                            approved: false,
+                            approval_token: None,
                             budget,
+                            workspace: workspace_context(),
+                            caller: ApprovalCaller::Gateway,
                         }),
                         (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
                     }
@@ -168,6 +174,19 @@ impl ServerHandler for Gateway {
 
 fn schema(value: Value) -> Arc<JsonObject> {
     Arc::new(value.as_object().cloned().unwrap_or_default())
+}
+
+fn workspace_context() -> Option<String> {
+    let current = std::env::current_dir().ok();
+    let path = std::env::var_os("MCP_HUB_WORKSPACE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| current.clone())?;
+    let absolute = if path.is_absolute() {
+        path
+    } else {
+        current?.join(path)
+    };
+    Some(absolute.to_string_lossy().into_owned())
 }
 
 fn required_string(arguments: &Map<String, Value>, key: &str) -> Result<String, String> {
