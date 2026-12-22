@@ -71,6 +71,8 @@ pub enum RpcRequest {
         #[serde(default)]
         approval_token: Option<String>,
         #[serde(default)]
+        approval_request_id: Option<String>,
+        #[serde(default)]
         budget: Option<OutputBudget>,
         #[serde(default)]
         workspace: Option<String>,
@@ -118,6 +120,7 @@ pub enum RpcRequest {
         approver: ApprovalCaller,
         approval_method: ApprovalMethod,
     },
+    ApprovalQueueList,
     ApprovalList {
         limit: usize,
     },
@@ -172,6 +175,7 @@ impl RpcRequest {
             Self::WorkspaceList => "workspace_list",
             Self::WorkspaceResolve { .. } => "workspace_resolve",
             Self::ApprovalDecide { .. } => "approval_decide",
+            Self::ApprovalQueueList => "approval_queue_list",
             Self::ApprovalList { .. } => "approval_list",
             Self::SkillProfileEnable { .. } => "skill_profile_enable",
             Self::SkillProfileDisable { .. } => "skill_profile_disable",

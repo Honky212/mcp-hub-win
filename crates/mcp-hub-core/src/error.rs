@@ -15,6 +15,8 @@ pub enum HubErrorCode {
     PolicyDenied,
     PolicyNotFound,
     ApprovalInvalid,
+    ApprovalPending,
+    ApprovalDenied,
     ApprovalExpired,
     InvalidWorkspace,
     ToolFailed,

@@ -18,12 +18,13 @@ mod skill_manifest;
 pub mod skills;
 pub mod workspace;
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 pub use approval::{
     ApprovalAuditEntry, ApprovalCaller, ApprovalDecisionResult, ApprovalGrant, ApprovalMethod,
-    ApprovalOperation, ApprovalStatus, ApprovalTicket, ApprovalVerdict, DEFAULT_APPROVAL_TTL_MS,
-    approval_arguments_digest, approval_token_digest, generate_approval_token,
+    ApprovalOperation, ApprovalQueueItem, ApprovalStatus, ApprovalTicket, ApprovalVerdict,
+    DEFAULT_APPROVAL_TTL_MS, approval_arguments_digest, approval_token_digest,
+    generate_approval_token,
 };
 pub use catalog::{CatalogStore, ServerRefreshStatus};
 pub use config::{Config, ConfigStore, RefreshSchedule, StoragePolicy};
@@ -53,7 +54,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protocol_version_covers_workflow_five_rpc_methods() {
-        assert_eq!(PROTOCOL_VERSION, 3);
+    fn protocol_version_covers_desktop_approval_rpc_methods() {
+        assert_eq!(PROTOCOL_VERSION, 4);
     }
 }

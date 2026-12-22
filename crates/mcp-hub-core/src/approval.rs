@@ -61,6 +61,7 @@ pub enum ApprovalVerdict {
 pub enum ApprovalStatus {
     Pending,
     Issued,
+    Admitted,
     Denied,
     Consumed,
     Expired,
@@ -112,6 +113,19 @@ pub struct ApprovalAuditEntry {
     pub arguments_digest: String,
     pub workspace: Option<String>,
     pub profile: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalQueueItem {
+    pub request_id: String,
+    pub requester: ApprovalCaller,
+    pub server_id: String,
+    pub tool_name: String,
+    pub arguments_digest: String,
+    pub workspace: Option<String>,
+    pub profile: String,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
 }
 
 pub fn approval_arguments_digest(arguments: &Value) -> String {
@@ -221,33 +235,61 @@ impl CatalogStore {
         }
         match verdict {
             ApprovalVerdict::Approve => {
-                let token = generate_approval_token();
-                let digest = approval_token_digest(&token);
-                transaction.execute(
-                    r#"
-                    UPDATE approval_requests
-                    SET status = 'issued', approval_method = ?2, token_digest = ?3,
-                        decided_at_ms = ?4
-                    WHERE request_id = ?1 AND status = 'pending'
-                    "#,
-                    params![request_id, method.as_str(), digest, now_ms],
-                )?;
-                append_audit_with_method(
-                    &transaction,
-                    request_id,
-                    now_ms,
-                    "issued",
-                    approver.as_str(),
-                    Some(method),
-                    &row.operation,
-                )?;
-                transaction.commit()?;
-                Ok(ApprovalDecisionResult {
-                    request_id: request_id.into(),
-                    status: ApprovalStatus::Issued,
-                    token: Some(token),
-                    expires_at_ms: Some(row.expires_at_ms),
-                })
+                if approver == ApprovalCaller::Desktop {
+                    transaction.execute(
+                        r#"
+                        UPDATE approval_requests
+                        SET status = 'admitted', approval_method = ?2, token_digest = NULL,
+                            decided_at_ms = ?3
+                        WHERE request_id = ?1 AND status = 'pending'
+                        "#,
+                        params![request_id, method.as_str(), now_ms],
+                    )?;
+                    append_audit_with_method(
+                        &transaction,
+                        request_id,
+                        now_ms,
+                        "admitted",
+                        approver.as_str(),
+                        Some(method),
+                        &row.operation,
+                    )?;
+                    transaction.commit()?;
+                    Ok(ApprovalDecisionResult {
+                        request_id: request_id.into(),
+                        status: ApprovalStatus::Admitted,
+                        token: None,
+                        expires_at_ms: Some(row.expires_at_ms),
+                    })
+                } else {
+                    let token = generate_approval_token();
+                    let digest = approval_token_digest(&token);
+                    transaction.execute(
+                        r#"
+                        UPDATE approval_requests
+                        SET status = 'issued', approval_method = ?2, token_digest = ?3,
+                            decided_at_ms = ?4
+                        WHERE request_id = ?1 AND status = 'pending'
+                        "#,
+                        params![request_id, method.as_str(), digest, now_ms],
+                    )?;
+                    append_audit_with_method(
+                        &transaction,
+                        request_id,
+                        now_ms,
+                        "issued",
+                        approver.as_str(),
+                        Some(method),
+                        &row.operation,
+                    )?;
+                    transaction.commit()?;
+                    Ok(ApprovalDecisionResult {
+                        request_id: request_id.into(),
+                        status: ApprovalStatus::Issued,
+                        token: Some(token),
+                        expires_at_ms: Some(row.expires_at_ms),
+                    })
+                }
             }
             ApprovalVerdict::Deny => {
                 transaction.execute(
@@ -360,6 +402,165 @@ impl CatalogStore {
         Ok(row.request_id)
     }
 
+    pub fn consume_admitted_approval(
+        &self,
+        request_id: &str,
+        operation: &ApprovalOperation,
+        now_ms: i64,
+    ) -> HubResult<String> {
+        validate_operation(operation)?;
+        if operation.requester != ApprovalCaller::Gateway {
+            return Err(HubError::new(
+                HubErrorCode::InvalidArguments,
+                "desktop approval admission can only continue a Gateway request",
+            ));
+        }
+        let connection = self.connection().lock().expect("catalog mutex poisoned");
+        let transaction = connection.unchecked_transaction()?;
+        let row = load_request(&transaction, request_id)?.ok_or_else(|| {
+            HubError::new(
+                HubErrorCode::ApprovalInvalid,
+                "approval request does not exist",
+            )
+        })?;
+        if matches!(row.status.as_str(), "pending" | "issued" | "admitted")
+            && now_ms >= row.expires_at_ms
+        {
+            expire_request(&transaction, &row, now_ms)?;
+            transaction.commit()?;
+            return Err(HubError::new(
+                HubErrorCode::ApprovalExpired,
+                "approval request has expired",
+            ));
+        }
+        match row.status.as_str() {
+            "pending" => {
+                return Err(HubError::new(
+                    HubErrorCode::ApprovalPending,
+                    "approval request is still pending",
+                ));
+            }
+            "denied" => {
+                return Err(HubError::new(
+                    HubErrorCode::ApprovalDenied,
+                    "approval request was denied",
+                ));
+            }
+            "expired" => {
+                return Err(HubError::new(
+                    HubErrorCode::ApprovalExpired,
+                    "approval request has expired",
+                ));
+            }
+            "consumed" => {
+                append_rejection(
+                    &transaction,
+                    &row,
+                    now_ms,
+                    "rejected_reused",
+                    operation.requester,
+                )?;
+                transaction.commit()?;
+                return Err(HubError::new(
+                    HubErrorCode::ApprovalInvalid,
+                    "approval request has already been consumed",
+                ));
+            }
+            "issued" => {
+                return Err(HubError::new(
+                    HubErrorCode::ApprovalInvalid,
+                    "approval request issued a CLI token and cannot use desktop admission",
+                ));
+            }
+            "admitted" => {}
+            _ => {
+                return Err(HubError::new(
+                    HubErrorCode::ApprovalInvalid,
+                    "approval request has an invalid state",
+                ));
+            }
+        }
+        if row.operation != *operation {
+            append_rejection(
+                &transaction,
+                &row,
+                now_ms,
+                "rejected_mismatch",
+                operation.requester,
+            )?;
+            transaction.commit()?;
+            return Err(HubError::new(
+                HubErrorCode::ApprovalInvalid,
+                "approval admission does not match this operation",
+            ));
+        }
+        let changed = transaction.execute(
+            r#"
+            UPDATE approval_requests
+            SET status = 'consumed', consumed_at_ms = ?2
+            WHERE request_id = ?1 AND status = 'admitted'
+            "#,
+            params![row.request_id, now_ms],
+        )?;
+        if changed != 1 {
+            return Err(HubError::new(
+                HubErrorCode::ApprovalInvalid,
+                "approval admission could not be consumed",
+            ));
+        }
+        append_audit(
+            &transaction,
+            &row.request_id,
+            now_ms,
+            "consumed",
+            operation.requester.as_str(),
+            Some(method_for_row(&row)),
+            operation,
+        )?;
+        transaction.commit()?;
+        Ok(row.request_id)
+    }
+
+    pub fn list_pending_approvals(&self, now_ms: i64) -> HubResult<Vec<ApprovalQueueItem>> {
+        let connection = self.connection().lock().expect("catalog mutex poisoned");
+        let transaction = connection.unchecked_transaction()?;
+        expire_overdue_requests(&transaction, now_ms)?;
+        let mut statement = transaction.prepare(
+            r#"
+            SELECT request_id, requester, server_id, tool_name, arguments_digest,
+                   workspace, profile_name, created_at_ms, expires_at_ms
+            FROM approval_requests
+            WHERE status = 'pending'
+            ORDER BY created_at_ms ASC, request_id ASC
+            "#,
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                let requester = row.get::<_, String>(1)?;
+                Ok(ApprovalQueueItem {
+                    request_id: row.get(0)?,
+                    requester: parse_caller(&requester).ok_or_else(|| {
+                        rusqlite::Error::InvalidColumnType(
+                            1,
+                            "requester".into(),
+                            rusqlite::types::Type::Text,
+                        )
+                    })?,
+                    server_id: row.get(2)?,
+                    tool_name: row.get(3)?,
+                    arguments_digest: row.get(4)?,
+                    workspace: row.get(5)?,
+                    profile: row.get(6)?,
+                    created_at_ms: row.get(7)?,
+                    expires_at_ms: row.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        transaction.commit()?;
+        Ok(rows)
+    }
+
     pub fn list_approval_audit(&self, limit: usize) -> HubResult<Vec<ApprovalAuditEntry>> {
         if limit == 0 || limit > 500 {
             return Err(HubError::new(
@@ -467,6 +668,27 @@ fn stored_request_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredRe
             profile: row.get(9)?,
         },
     })
+}
+
+fn expire_overdue_requests(transaction: &rusqlite::Transaction<'_>, now_ms: i64) -> HubResult<()> {
+    let rows = {
+        let mut statement = transaction.prepare(
+            r#"
+            SELECT request_id, status, approval_method, expires_at_ms, requester,
+                   server_id, tool_name, arguments_digest, workspace, profile_name
+            FROM approval_requests
+            WHERE status IN ('pending', 'issued') AND expires_at_ms <= ?1
+            ORDER BY request_id
+            "#,
+        )?;
+        statement
+            .query_map([now_ms], stored_request_from_row)?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for row in rows {
+        expire_request(transaction, &row, now_ms)?;
+    }
+    Ok(())
 }
 
 fn expire_request(
@@ -680,6 +902,13 @@ mod tests {
         }
     }
 
+    fn gateway_operation(arguments_digest: &str) -> ApprovalOperation {
+        ApprovalOperation {
+            requester: ApprovalCaller::Gateway,
+            ..operation(arguments_digest)
+        }
+    }
+
     fn grant(store: &CatalogStore, operation: &ApprovalOperation, now_ms: i64) -> String {
         let ticket = store
             .create_approval(operation, now_ms, DEFAULT_APPROVAL_TTL_MS)
@@ -750,6 +979,98 @@ mod tests {
                 .unwrap_err()
                 .code(),
             HubErrorCode::ApprovalExpired
+        );
+    }
+
+    #[test]
+    fn desktop_approval_admits_without_a_token_and_consumes_once() {
+        let store = CatalogStore::open_in_memory().unwrap();
+        let operation = gateway_operation(&approval_arguments_digest(&json!({"value": "desktop"})));
+        let ticket = store
+            .create_approval(&operation, 1_000, DEFAULT_APPROVAL_TTL_MS)
+            .unwrap();
+        let queue = store.list_pending_approvals(1_500).unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].request_id, ticket.request_id);
+
+        let decision = store
+            .decide_approval(
+                &ticket.request_id,
+                ApprovalVerdict::Approve,
+                ApprovalCaller::Desktop,
+                ApprovalMethod::DesktopInteractive,
+                2_000,
+            )
+            .unwrap();
+        assert_eq!(decision.status, ApprovalStatus::Admitted);
+        assert!(decision.token.is_none());
+        store
+            .consume_admitted_approval(&ticket.request_id, &operation, 3_000)
+            .unwrap();
+        assert_eq!(
+            store
+                .consume_admitted_approval(&ticket.request_id, &operation, 3_001)
+                .unwrap_err()
+                .code(),
+            HubErrorCode::ApprovalInvalid
+        );
+    }
+
+    #[test]
+    fn desktop_continuation_reports_pending_denied_and_mismatch() {
+        let store = CatalogStore::open_in_memory().unwrap();
+        let operation = gateway_operation(&approval_arguments_digest(&json!({"value": "desktop"})));
+        let pending = store
+            .create_approval(&operation, 1_000, DEFAULT_APPROVAL_TTL_MS)
+            .unwrap();
+        assert_eq!(
+            store
+                .consume_admitted_approval(&pending.request_id, &operation, 2_000)
+                .unwrap_err()
+                .code(),
+            HubErrorCode::ApprovalPending
+        );
+
+        store
+            .decide_approval(
+                &pending.request_id,
+                ApprovalVerdict::Approve,
+                ApprovalCaller::Desktop,
+                ApprovalMethod::DesktopInteractive,
+                2_100,
+            )
+            .unwrap();
+        let mut changed = operation.clone();
+        changed.arguments_digest = approval_arguments_digest(&json!({"value": "other"}));
+        assert_eq!(
+            store
+                .consume_admitted_approval(&pending.request_id, &changed, 2_200)
+                .unwrap_err()
+                .code(),
+            HubErrorCode::ApprovalInvalid
+        );
+        store
+            .consume_admitted_approval(&pending.request_id, &operation, 2_300)
+            .unwrap();
+
+        let denied = store
+            .create_approval(&operation, 3_000, DEFAULT_APPROVAL_TTL_MS)
+            .unwrap();
+        store
+            .decide_approval(
+                &denied.request_id,
+                ApprovalVerdict::Deny,
+                ApprovalCaller::Desktop,
+                ApprovalMethod::DesktopInteractive,
+                3_100,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .consume_admitted_approval(&denied.request_id, &operation, 3_200)
+                .unwrap_err()
+                .code(),
+            HubErrorCode::ApprovalDenied
         );
     }
 
