@@ -41,6 +41,61 @@ cargo build --workspace --locked --release
 
 The main binaries are written to `target\release`.
 
+## Build and install a release package
+
+Create the versioned staging directory, checksum manifest, and ZIP:
+
+```powershell
+.\scripts\release-package.ps1
+```
+
+The output is written under `dist\mcp-hub-win-v0.3.0\` and
+`dist\mcp-hub-win-v0.3.0.zip`. Without a signing certificate the package and
+`release.json` explicitly report `signed: false`. Release gating can refuse an
+unsigned package:
+
+```powershell
+.\scripts\release-package.ps1 -RequireSignature
+```
+
+When a code-signing certificate is installed in the current user's certificate
+store, provide its SHA-1 thumbprint:
+
+```powershell
+.\scripts\release-package.ps1 -CertificateThumbprint <40-hex-thumbprint> -RequireSignature
+```
+
+Signing runs before checksums and ZIP creation. The packager signs
+`mcp-hub.exe`, `mcp-hubd.exe`, and `mcp-hub-gateway.exe`, verifies each
+Authenticode result, and never claims success without a valid signature.
+
+Install per user without administrator rights:
+
+```powershell
+Expand-Archive .\dist\mcp-hub-win-v0.3.0.zip .\dist\extracted
+.\dist\extracted\install.ps1 -InstallDirectory "$env:LOCALAPPDATA\Programs\mcp-hub"
+```
+
+`-AddToUserPath` is optional. The installer verifies the package before staging
+files, rolls back partial replacements, and does not edit MCP client
+configuration. Uninstallation removes installer-owned files and preserves the
+daemon data root by default:
+
+```powershell
+...\mcp-hub\uninstall.ps1 -InstallDirectory "$env:LOCALAPPDATA\Programs\mcp-hub"
+...\mcp-hub\uninstall.ps1 `
+  -InstallDirectory "$env:LOCALAPPDATA\Programs\mcp-hub" `
+  -DataRoot "$env:LOCALAPPDATA\mcp-hub" `
+  -PurgeData
+```
+
+Purge requires an explicit `-DataRoot`. Run the complete package/verify/install/
+run/uninstall/purge lifecycle in a temporary tree with:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-package-lifecycle.ps1
+```
+
 ## Try the deterministic demo
 
 ```powershell
@@ -294,7 +349,7 @@ The smoke script creates an isolated temporary data root, catalogs 100 fixture t
 
 ## Current limitations
 
-- No WinFsp, ProjFS, filesystem mount, tray UI, GUI, installer, or service.
+- No WinFsp, ProjFS, filesystem mount, tray UI, GUI, or service.
 - No interactive OAuth, sampling, elicitation, or MCP prompt forwarding.
 - Search and inspect require a prior successful server refresh.
 - The daemon and gateway communicate on Windows only.
