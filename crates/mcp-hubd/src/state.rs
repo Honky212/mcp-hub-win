@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+﻿use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +26,16 @@ pub struct AppState {
     config_updates: Mutex<()>,
     profile_store: SkillProfileStore,
     cache_dir: std::path::PathBuf,
+}
+
+struct ToolCallInput {
+    reference: String,
+    arguments: Value,
+    approval_token: Option<String>,
+    approval_request_id: Option<String>,
+    budget: Option<OutputBudget>,
+    workspace: Option<String>,
+    caller: ApprovalCaller,
 }
 
 impl AppState {
@@ -122,19 +132,21 @@ impl AppState {
                 reference,
                 arguments,
                 approval_token,
+                approval_request_id,
                 budget,
                 workspace,
                 caller,
             } => {
                 let reply = self
-                    .tool_call(
-                        &reference,
+                    .tool_call(ToolCallInput {
+                        reference,
                         arguments,
                         approval_token,
+                        approval_request_id,
                         budget,
                         workspace,
                         caller,
-                    )
+                    })
                     .await;
                 (reply, false)
             }
@@ -207,6 +219,14 @@ impl AppState {
                     approval_method,
                     crate::scheduler::current_unix_ms(),
                 )),
+                false,
+            ),
+            RpcRequest::ApprovalQueueList => (
+                reply(
+                    self.catalog
+                        .list_pending_approvals(crate::scheduler::current_unix_ms())
+                        .map(|approvals| json!({"approvals": approvals})),
+                ),
                 false,
             ),
             RpcRequest::ApprovalList { limit } => {
@@ -561,17 +581,36 @@ impl AppState {
         }))
     }
 
-    async fn tool_call(
-        &self,
-        reference: &str,
-        arguments: Value,
-        approval_token: Option<String>,
-        budget: Option<OutputBudget>,
-        workspace: Option<String>,
-        caller: ApprovalCaller,
-    ) -> RpcReply {
+    async fn tool_call(&self, input: ToolCallInput) -> RpcReply {
+        let ToolCallInput {
+            reference,
+            arguments,
+            approval_token,
+            approval_request_id,
+            budget,
+            workspace,
+            caller,
+        } = input;
         let result = async {
-            let (server_id, tool_name) = split_reference(reference)?;
+            if approval_token.is_some() && caller != ApprovalCaller::Cli {
+                return Err(HubError::new(
+                    HubErrorCode::InvalidArguments,
+                    "approval tokens are accepted only from the CLI adapter",
+                ));
+            }
+            if approval_request_id.is_some() && caller != ApprovalCaller::Gateway {
+                return Err(HubError::new(
+                    HubErrorCode::InvalidArguments,
+                    "approval request IDs are accepted only from the Gateway",
+                ));
+            }
+            if approval_token.is_some() && approval_request_id.is_some() {
+                return Err(HubError::new(
+                    HubErrorCode::InvalidArguments,
+                    "provide either an approval token or a Gateway approval request ID",
+                ));
+            }
+            let (server_id, tool_name) = split_reference(&reference)?;
             let tool = self.catalog.inspect_tool(server_id, tool_name)?;
             if arguments.as_object().is_none() {
                 return Err(HubError::new(
@@ -622,7 +661,14 @@ impl AppState {
                 }
                 EffectDecision::Allow => true,
                 EffectDecision::Confirm => {
-                    if let Some(token) = approval_token.as_deref() {
+                    if let Some(request_id) = approval_request_id.as_deref() {
+                        self.catalog.consume_admitted_approval(
+                            request_id,
+                            &operation,
+                            crate::scheduler::current_unix_ms(),
+                        )?;
+                        true
+                    } else if let Some(token) = approval_token.as_deref() {
                         self.catalog.consume_approval(
                             token,
                             &operation,
@@ -1227,6 +1273,7 @@ mod tests {
                 reference: "http-fixture/fixture_search".into(),
                 arguments: json!({"query": "guide"}),
                 approval_token: None,
+                approval_request_id: None,
                 budget: None,
                 workspace: None,
                 caller: ApprovalCaller::Cli,
@@ -1299,6 +1346,7 @@ mod tests {
                 reference: "http-fixture/fixture_search".into(),
                 arguments: json!({"query": "guide"}),
                 approval_token: None,
+                approval_request_id: None,
                 budget: None,
                 workspace: None,
                 caller: ApprovalCaller::Cli,
@@ -1315,6 +1363,7 @@ mod tests {
                 reference: "http-fixture/fixture_large".into(),
                 arguments: json!({"items": 20_000}),
                 approval_token: None,
+                approval_request_id: None,
                 budget: Some(OutputBudget {
                     max_bytes: 1_024,
                     max_items: 2,
@@ -1470,6 +1519,7 @@ mod tests {
                 reference: "http-fixture/fixture_search".into(),
                 arguments: json!({"query": "guide"}),
                 approval_token: None,
+                approval_request_id: None,
                 budget: None,
                 workspace: Some(workspace_path.clone()),
                 caller: ApprovalCaller::Cli,
@@ -1486,6 +1536,7 @@ mod tests {
                 reference: "http-fixture/fixture_write".into(),
                 arguments: arguments.clone(),
                 approval_token: None,
+                approval_request_id: None,
                 budget: None,
                 workspace: Some(workspace_path.clone()),
                 caller: ApprovalCaller::Cli,
@@ -1516,6 +1567,7 @@ mod tests {
                 reference: "http-fixture/fixture_write".into(),
                 arguments: arguments.clone(),
                 approval_token: Some(token.clone()),
+                approval_request_id: None,
                 budget: None,
                 workspace: Some(workspace_path.clone()),
                 caller: ApprovalCaller::Cli,
@@ -1529,6 +1581,7 @@ mod tests {
                 reference: "http-fixture/fixture_write".into(),
                 arguments,
                 approval_token: Some(token),
+                approval_request_id: None,
                 budget: None,
                 workspace: Some(workspace_path.clone()),
                 caller: ApprovalCaller::Cli,
@@ -1539,12 +1592,98 @@ mod tests {
             Some(HubErrorCode::ApprovalInvalid)
         );
 
+        let desktop_arguments = json!({"value": "desktop-approved"});
+        let (pending, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_write".into(),
+                arguments: desktop_arguments.clone(),
+                approval_token: None,
+                approval_request_id: None,
+                budget: None,
+                workspace: Some(workspace_path.clone()),
+                caller: ApprovalCaller::Gateway,
+            })
+            .await;
+        assert_eq!(
+            pending.error.as_ref().map(HubError::code),
+            Some(HubErrorCode::ApprovalRequired)
+        );
+        let desktop_request_id = pending.error.unwrap().details().unwrap()["approval_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (queue, _) = state.handle(RpcRequest::ApprovalQueueList).await;
+        let queue = queue.result.unwrap();
+        assert!(queue["approvals"].as_array().unwrap().iter().any(|item| {
+            item["request_id"] == desktop_request_id
+                && item["server_id"] == "http-fixture"
+                && item["tool_name"] == "fixture_write"
+        }));
+        assert!(!queue.to_string().contains("desktop-approved"));
+
+        let (admitted, _) = state
+            .handle(RpcRequest::ApprovalDecide {
+                request_id: desktop_request_id.clone(),
+                verdict: mcp_hub_core::ApprovalVerdict::Approve,
+                approver: ApprovalCaller::Desktop,
+                approval_method: mcp_hub_core::ApprovalMethod::DesktopInteractive,
+            })
+            .await;
+        let admitted = admitted.result.unwrap();
+        assert_eq!(admitted["status"], "admitted");
+        assert!(admitted.get("token").is_none());
+
+        let (desktop_called, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_write".into(),
+                arguments: desktop_arguments.clone(),
+                approval_token: None,
+                approval_request_id: Some(desktop_request_id.clone()),
+                budget: None,
+                workspace: Some(workspace_path.clone()),
+                caller: ApprovalCaller::Gateway,
+            })
+            .await;
+        assert!(desktop_called.error.is_none(), "{:?}", desktop_called.error);
+        let (desktop_reused, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_write".into(),
+                arguments: desktop_arguments,
+                approval_token: None,
+                approval_request_id: Some(desktop_request_id),
+                budget: None,
+                workspace: Some(workspace_path.clone()),
+                caller: ApprovalCaller::Gateway,
+            })
+            .await;
+        assert_eq!(
+            desktop_reused.error.as_ref().map(HubError::code),
+            Some(HubErrorCode::ApprovalInvalid)
+        );
+
+        let (wrong_capability, _) = state
+            .handle(RpcRequest::ToolCall {
+                reference: "http-fixture/fixture_write".into(),
+                arguments: json!({"value": "wrong-capability"}),
+                approval_token: Some("not-a-cli-token".into()),
+                approval_request_id: None,
+                budget: None,
+                workspace: Some(workspace_path.clone()),
+                caller: ApprovalCaller::Gateway,
+            })
+            .await;
+        assert_eq!(
+            wrong_capability.error.as_ref().map(HubError::code),
+            Some(HubErrorCode::InvalidArguments)
+        );
+
         let blocked_arguments = json!({"value": "must-not-run"});
         let (pending, _) = state
             .handle(RpcRequest::ToolCall {
                 reference: "http-fixture/fixture_write".into(),
                 arguments: blocked_arguments.clone(),
                 approval_token: None,
+                approval_request_id: None,
                 budget: None,
                 workspace: Some(workspace_path.clone()),
                 caller: ApprovalCaller::Cli,
@@ -1579,6 +1718,7 @@ mod tests {
                 reference: "http-fixture/fixture_write".into(),
                 arguments: blocked_arguments,
                 approval_token: Some(token),
+                approval_request_id: None,
                 budget: None,
                 workspace: Some(workspace_path),
                 caller: ApprovalCaller::Cli,

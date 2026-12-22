@@ -240,6 +240,33 @@ async fn run() -> Result<(), HubError> {
             ),
         },
         Command::Approval { command } => match command {
+            ApprovalCommand::Pending => {
+                print_value(auto_rpc(&data_root, RpcRequest::ApprovalQueueList).await?)
+            }
+            ApprovalCommand::Approve { request_id } => print_value(
+                auto_rpc(
+                    &data_root,
+                    RpcRequest::ApprovalDecide {
+                        request_id,
+                        verdict: ApprovalVerdict::Approve,
+                        approver: ApprovalCaller::Desktop,
+                        approval_method: ApprovalMethod::DesktopInteractive,
+                    },
+                )
+                .await?,
+            ),
+            ApprovalCommand::Deny { request_id } => print_value(
+                auto_rpc(
+                    &data_root,
+                    RpcRequest::ApprovalDecide {
+                        request_id,
+                        verdict: ApprovalVerdict::Deny,
+                        approver: ApprovalCaller::Desktop,
+                        approval_method: ApprovalMethod::DesktopInteractive,
+                    },
+                )
+                .await?,
+            ),
             ApprovalCommand::List { limit } => {
                 print_value(auto_rpc(&data_root, RpcRequest::ApprovalList { limit }).await?)
             }
@@ -575,6 +602,7 @@ async fn run_call(
             reference: reference.clone(),
             arguments: arguments.clone(),
             approval_token: approval_token.clone(),
+            approval_request_id: None,
             budget,
             workspace: workspace.clone(),
             caller: ApprovalCaller::Cli,
@@ -704,5 +732,28 @@ mod tests {
     fn relative_cli_workspace_is_resolved_before_rpc() {
         let path = cli_absolute_path(Path::new("."));
         assert!(Path::new(&path).is_absolute());
+    }
+
+    #[test]
+    fn desktop_approval_queue_commands_parse() {
+        let pending = Cli::try_parse_from(["mcp-hub", "approval", "pending"]).unwrap();
+        assert!(matches!(
+            pending.command,
+            Command::Approval {
+                command: ApprovalCommand::Pending
+            }
+        ));
+        let approve =
+            Cli::try_parse_from(["mcp-hub", "approval", "approve", "request-123"]).unwrap();
+        assert!(matches!(
+            approve.command,
+            Command::Approval {
+                command: ApprovalCommand::Approve { request_id }
+            } if request_id == "request-123"
+        ));
+        assert!(
+            Cli::try_parse_from(["mcp-hub", "approval", "deny"]).is_err(),
+            "denial must identify an exact pending request"
+        );
     }
 }

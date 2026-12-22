@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use mcp_hub_core::{
     ApprovalCaller, HubError, HubErrorCode, ItemKind, OutputBudget, RpcRequest, SearchRequest,
-    default_data_root, ensure_daemon_running, send_rpc,
+    approval_arguments_digest, default_data_root, ensure_daemon_running, send_rpc,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -12,10 +14,26 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, ServiceExt};
 use serde_json::{Map, Value, json};
+use tokio::sync::Mutex;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ApprovalKey {
+    reference: String,
+    arguments_digest: String,
+    workspace: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingApproval {
+    request_id: String,
+    expires_at_ms: i64,
+    profile: String,
+}
 
 #[derive(Clone)]
 struct Gateway {
     data_root: Arc<std::path::PathBuf>,
+    pending_approvals: Arc<Mutex<HashMap<ApprovalKey, PendingApproval>>>,
 }
 
 impl Gateway {
@@ -106,8 +124,10 @@ impl ServerHandler for Gateway {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<CallToolResponse, rmcp::ErrorData>> + Send + '_ {
         let data_root = self.data_root.clone();
+        let pending_approvals = self.pending_approvals.clone();
         async move {
             let arguments = request.arguments.unwrap_or_default();
+            let mut approval_key = None;
             let rpc = match request.name.as_ref() {
                 "hub_search" => search_request(&arguments).map(RpcRequest::CatalogSearch),
                 "hub_inspect" => required_string(&arguments, "reference").map(|reference| {
@@ -124,14 +144,23 @@ impl ServerHandler for Gateway {
                         .ok_or_else(|| "hub_call requires arguments".to_owned());
                     let budget = gateway_budget(&arguments);
                     match (reference, tool_arguments, budget) {
-                        (Ok(reference), Ok(arguments), Ok(budget)) => Ok(RpcRequest::ToolCall {
-                            reference,
-                            arguments,
-                            approval_token: None,
-                            budget,
-                            workspace: workspace_context(),
-                            caller: ApprovalCaller::Gateway,
-                        }),
+                        (Ok(reference), Ok(tool_arguments), Ok(budget)) => {
+                            let workspace = workspace_context();
+                            approval_key = Some(ApprovalKey {
+                                reference: reference.clone(),
+                                arguments_digest: approval_arguments_digest(&tool_arguments),
+                                workspace: workspace.clone(),
+                            });
+                            Ok(RpcRequest::ToolCall {
+                                reference,
+                                arguments: tool_arguments,
+                                approval_token: None,
+                                approval_request_id: None,
+                                budget,
+                                workspace,
+                                caller: ApprovalCaller::Gateway,
+                            })
+                        }
                         (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
                     }
                 }
@@ -151,21 +180,33 @@ impl ServerHandler for Gateway {
             };
 
             let result = match rpc {
-                Ok(request) => rpc_with_autostart(&data_root, request).await,
+                Ok(mut request) => {
+                    if let Some(key) = approval_key.as_ref()
+                        && let RpcRequest::ToolCall {
+                            approval_request_id,
+                            ..
+                        } = &mut request
+                    {
+                        *approval_request_id =
+                            lookup_pending_approval(&pending_approvals, key, current_unix_ms())
+                                .await;
+                    }
+                    rpc_with_autostart(&data_root, request).await
+                }
                 Err(message) => Err(HubError::new(HubErrorCode::InvalidArguments, message)),
             };
+            let result = finalize_approval_result(
+                result,
+                approval_key,
+                &pending_approvals,
+                current_unix_ms(),
+            )
+            .await;
             let response = match result {
                 Ok(value) => CallToolResult::structured(value),
-                Err(error) => CallToolResult::error(vec![ContentBlock::text(
-                    serde_json::to_string(&json!({
-                        "error": {
-                            "code": error.code(),
-                            "message": error.message(),
-                            "details": error.details()
-                        }
-                    }))
-                    .unwrap_or_else(|_| error.to_string()),
-                )]),
+                Err(error) => {
+                    CallToolResult::error(vec![ContentBlock::text(serialize_hub_error(&error))])
+                }
             };
             Ok(response.into())
         }
@@ -187,6 +228,116 @@ fn workspace_context() -> Option<String> {
         current?.join(path)
     };
     Some(absolute.to_string_lossy().into_owned())
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(i64::MAX)
+}
+
+async fn lookup_pending_approval(
+    pending: &Mutex<HashMap<ApprovalKey, PendingApproval>>,
+    key: &ApprovalKey,
+    now_ms: i64,
+) -> Option<String> {
+    let mut pending = pending.lock().await;
+    pending.retain(|_, approval| approval.expires_at_ms > now_ms);
+    pending.get(key).map(|approval| approval.request_id.clone())
+}
+
+async fn finalize_approval_result(
+    result: Result<Value, HubError>,
+    key: Option<ApprovalKey>,
+    pending: &Mutex<HashMap<ApprovalKey, PendingApproval>>,
+    now_ms: i64,
+) -> Result<Value, HubError> {
+    let Some(key) = key else {
+        return result;
+    };
+    match result {
+        Ok(value) => {
+            pending.lock().await.remove(&key);
+            Ok(value)
+        }
+        Err(error) if error.code() == HubErrorCode::ApprovalRequired => {
+            let details = error.details();
+            let request_id = details
+                .and_then(|details| details.get("approval_id"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    HubError::new(
+                        HubErrorCode::ApprovalInvalid,
+                        "daemon approval response omitted its private continuation ID",
+                    )
+                })?
+                .to_owned();
+            let expires_at_ms = details
+                .and_then(|details| details.get("expires_at_ms"))
+                .and_then(Value::as_i64)
+                .unwrap_or_else(|| now_ms.saturating_add(120_000));
+            let profile = details
+                .and_then(|details| details.get("profile"))
+                .and_then(Value::as_str)
+                .unwrap_or("default")
+                .to_owned();
+            pending.lock().await.insert(
+                key,
+                PendingApproval {
+                    request_id,
+                    expires_at_ms,
+                    profile: profile.clone(),
+                },
+            );
+            Err(approval_pending_error(expires_at_ms, profile))
+        }
+        Err(error) if error.code() == HubErrorCode::ApprovalPending => {
+            let pending = pending.lock().await.get(&key).cloned();
+            let (expires_at_ms, profile) = pending
+                .map(|pending| (pending.expires_at_ms, pending.profile))
+                .unwrap_or_else(|| (now_ms, "default".into()));
+            Err(approval_pending_error(expires_at_ms, profile))
+        }
+        Err(error)
+            if matches!(
+                error.code(),
+                HubErrorCode::ApprovalDenied
+                    | HubErrorCode::ApprovalExpired
+                    | HubErrorCode::ApprovalInvalid
+            ) =>
+        {
+            pending.lock().await.remove(&key);
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn approval_pending_error(expires_at_ms: i64, profile: String) -> HubError {
+    HubError::new(
+        HubErrorCode::ApprovalPending,
+        "desktop approval is pending; retry the same hub_call after the user decides",
+    )
+    .with_details(json!({
+        "kind": "approval_pending",
+        "retry_same_call": true,
+        "expires_at_ms": expires_at_ms,
+        "profile": profile
+    }))
+}
+
+fn serialize_hub_error(error: &HubError) -> String {
+    serde_json::to_string(&json!({
+        "error": {
+            "code": error.code(),
+            "message": error.message(),
+            "details": error.details()
+        }
+    }))
+    .unwrap_or_else(|_| error.to_string())
 }
 
 fn required_string(arguments: &Map<String, Value>, key: &str) -> Result<String, String> {
@@ -272,6 +423,7 @@ async fn run() -> anyhow::Result<()> {
     let data_root = default_data_root();
     let gateway = Gateway {
         data_root: Arc::new(data_root),
+        pending_approvals: Arc::new(Mutex::new(HashMap::new())),
     };
     let service = gateway.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
@@ -300,5 +452,45 @@ mod tests {
         let request = search_request(&arguments).unwrap();
         assert_eq!(request.kinds.len(), 3);
         assert_eq!(request.limit, 20);
+    }
+
+    #[tokio::test]
+    async fn approval_continuation_id_is_private_to_the_gateway() {
+        let pending = Mutex::new(HashMap::new());
+        let key = ApprovalKey {
+            reference: "docs/write".into(),
+            arguments_digest: approval_arguments_digest(&json!({"z": 1, "a": 2})),
+            workspace: Some(r"d:\work".into()),
+        };
+        let error = HubError::new(HubErrorCode::ApprovalRequired, "approval required")
+            .with_details(json!({
+                "approval_id": "private-request-id",
+                "expires_at_ms": 50_000,
+                "profile": "developer"
+            }));
+        let visible = finalize_approval_result(Err(error), Some(key.clone()), &pending, 1_000)
+            .await
+            .unwrap_err();
+        let serialized = serialize_hub_error(&visible);
+        assert!(!serialized.contains("private-request-id"));
+        assert!(serialized.contains("approval_pending"));
+        assert!(serialized.contains("retry_same_call"));
+
+        let stored = lookup_pending_approval(&pending, &key, 2_000)
+            .await
+            .unwrap();
+        assert_eq!(stored, "private-request-id");
+        let still_visible = finalize_approval_result(
+            Err(HubError::new(
+                HubErrorCode::ApprovalPending,
+                "still pending",
+            )),
+            Some(key),
+            &pending,
+            2_100,
+        )
+        .await
+        .unwrap_err();
+        assert!(!serialize_hub_error(&still_visible).contains("private-request-id"));
     }
 }

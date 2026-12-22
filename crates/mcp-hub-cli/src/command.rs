@@ -203,6 +203,13 @@ pub enum WorkspaceCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ApprovalCommand {
+    Pending,
+    Approve {
+        request_id: String,
+    },
+    Deny {
+        request_id: String,
+    },
     List {
         #[arg(long, default_value_t = 50)]
         limit: usize,
