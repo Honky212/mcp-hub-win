@@ -317,4 +317,23 @@ pub enum ClientCommand {
         #[arg(long)]
         project: Option<PathBuf>,
     },
+    Configure {
+        #[arg(value_enum)]
+        client: ClientKind,
+        #[arg(long, default_value = "web")]
+        profile: String,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long, conflicts_with = "dry_run")]
+        apply: bool,
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+    },
+    Undo {
+        backup_id: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }

@@ -24,6 +24,15 @@ dsh --profile web --dump-config
 mcp-hub client inspect deepseek-harness --profile web
 ```
 
+Generate and apply the canonical `mcp-manager` registration:
+
+```powershell
+mcp-hub client configure deepseek-harness --profile web
+mcp-hub client configure deepseek-harness --profile web --apply
+```
+
+`configure` is a dry-run unless `--apply` is present. Apply preserves sibling servers under `mcp-manager` and writes only the canonical `hub` block. A successful apply prints a backup ID and exact undo command.
+
 The repository's `.agents/skills/mcp-hub-dispatcher/SKILL.md` is a project-level dispatcher Skill. DeepSeek Harness discovers it from the workspace without enabling it globally.
 
 For an isolated headless benchmark, enable the local credentials provider in the temporary overlay and use the existing provider credential reference. Do not put API keys in the YAML configuration.

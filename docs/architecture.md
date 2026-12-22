@@ -37,7 +37,7 @@ Once per minute, maintenance removes expired or over-quota result cache files an
 
 ## Client integration
 
-Clients launch `mcp-hub-gateway.exe` as a stdio MCP server and never open the daemon database directly. Codex configuration uses `[mcp_servers]`; DeepSeek Harness Web integrates the Gateway as one `servers.hub` entry under its existing `dsh-mcp-manager`. `mcp-hub client inspect` reads these surfaces and emits a reviewable snippet without writing client configuration.
+Clients launch `mcp-hub-gateway.exe` as a stdio MCP server and never open the daemon database directly. Codex configuration uses `[mcp_servers]`; DeepSeek Harness Web integrates the Gateway as one `servers.hub` entry under its existing `dsh-mcp-manager`. `mcp-hub client inspect` remains read-only. `mcp-hub client configure` plans by default, merges only the Gateway registration, writes atomically after `--apply`, and stores digest-bound original bytes under the daemon data root. `mcp-hub client undo` restores or removes that one registration only while the target still matches the digest produced by apply, unless `--force` is explicit.
 
 Workflow-4 benchmarks distinguish three layers: canonical MCP definition bytes, DeepSeek Harness provider-reported usage, and the Harness token-meter context breakdown. They are intentionally never collapsed into a single "token" number.
 

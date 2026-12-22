@@ -21,7 +21,10 @@ use serde_json::{Value, json};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    // `run` contains the full command dispatcher. Keep its future out of the
+    // Windows main-thread stack; debug builds can otherwise exceed the
+    // default 1 MiB stack before even `--version` reaches Clap.
+    match Box::pin(run()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!(
@@ -339,6 +342,25 @@ async fn run() -> Result<(), HubError> {
                 profile,
                 project,
             } => print_value(client::inspect(client, &profile, project.as_deref())?),
+            ClientCommand::Configure {
+                client,
+                profile,
+                project,
+                apply,
+                dry_run,
+            } => print_value(client::configure(
+                &data_root,
+                client,
+                &profile,
+                project.as_deref(),
+                apply,
+                dry_run,
+            )?),
+            ClientCommand::Undo {
+                backup_id,
+                force,
+                dry_run,
+            } => print_value(client::undo(&data_root, &backup_id, force, dry_run)?),
         },
     }
 }
@@ -754,6 +776,36 @@ mod tests {
         assert!(
             Cli::try_parse_from(["mcp-hub", "approval", "deny"]).is_err(),
             "denial must identify an exact pending request"
+        );
+    }
+
+    #[test]
+    fn client_configure_defaults_to_planning_without_apply() {
+        let cli = Cli::try_parse_from(["mcp-hub", "client", "configure", "codex"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Client {
+                command: ClientCommand::Configure {
+                    apply: false,
+                    dry_run: false,
+                    ..
+                }
+            }
+        ));
+    }
+
+    #[test]
+    fn client_configure_rejects_apply_and_explicit_dry_run_together() {
+        assert!(
+            Cli::try_parse_from([
+                "mcp-hub",
+                "client",
+                "configure",
+                "codex",
+                "--apply",
+                "--dry-run"
+            ])
+            .is_err()
         );
     }
 }

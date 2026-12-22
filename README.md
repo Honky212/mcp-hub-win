@@ -1,8 +1,8 @@
 # mcp-hub-win
 
-`mcp-hub-win` is a Windows-native experimental broker for MCP servers, tools, resources, and MCP Skills. It is an alternative to projecting MCP into a Linux FUSE mount: a small per-user daemon keeps the upstream catalog local, while the CLI and one four-tool MCP gateway expose only what an agent asks for.
+`mcp-hub-win` is a Windows-native broker for MCP servers, tools, resources, and MCP Skills. It is an alternative to projecting MCP into a Linux FUSE mount: a small per-user daemon keeps the upstream catalog local, while the CLI and one four-tool MCP gateway expose only what an agent asks for.
 
-> v0.1 is an experiment. Do not expose the daemon over a network and do not connect untrusted MCP servers.
+> v0.3 is under productization. The daemon remains local-only; do not expose it over a network and do not treat stdio MCP servers as sandboxed.
 
 ## What it provides
 
@@ -209,6 +209,22 @@ mcp-hub client inspect deepseek-harness --profile web
 ```
 
 The output reports whether a Gateway registration exists, whether its path matches the current CLI's sibling Gateway, and emits a reviewable configuration snippet. The command never rewrites client files.
+
+Generate and apply a backup-protected Gateway registration:
+
+```powershell
+mcp-hub client configure codex --project .
+mcp-hub client configure codex --project . --apply
+mcp-hub client configure deepseek-harness --profile web
+mcp-hub client configure deepseek-harness --profile web --apply
+```
+
+`client configure` is a dry-run unless `--apply` is present. Apply writes the target atomically and stores the original bytes and operation metadata under `<data-root>\backups\client-config\<uuid>`. The apply result prints the exact undo command. Undo refuses to overwrite a file changed after apply unless `--force` is explicit:
+
+```powershell
+mcp-hub client undo <backup-id>
+mcp-hub client undo <backup-id> --dry-run
+```
 
 The project-level [mcp-hub dispatcher Skill](.agents/skills/mcp-hub-dispatcher/SKILL.md) guides concise `search → inspect → call/read` use without enabling it globally.
 

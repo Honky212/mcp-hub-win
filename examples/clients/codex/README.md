@@ -17,4 +17,13 @@ mcp-hub client inspect codex
 mcp-hub client inspect codex --project .
 ```
 
+Generate the project registration, then apply it only after reviewing the plan:
+
+```powershell
+mcp-hub client configure codex --project .
+mcp-hub client configure codex --project . --apply
+```
+
+`configure` is a dry-run unless `--apply` is present. A successful apply prints a backup ID and exact `mcp-hub client undo <backup-id>` command.
+
 Use `mcp-hub policy set <server>/<tool> allow` only for tools the user has explicitly approved. The Gateway itself cannot grant side-effect approval.

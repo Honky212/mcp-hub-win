@@ -115,6 +115,6 @@ send({
   params: {
     protocolVersion: '2025-06-18',
     capabilities: {},
-    clientInfo: { name: 'mcp-hub-definition-probe', version: '0.1.0' },
+  clientInfo: { name: 'mcp-hub-definition-probe', version: '0.3.0' },
   },
 });
