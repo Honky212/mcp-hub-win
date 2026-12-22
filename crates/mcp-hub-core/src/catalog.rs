@@ -232,6 +232,53 @@ impl CatalogStore {
                 pattern TEXT PRIMARY KEY,
                 decision TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS policy_profiles (
+                name TEXT PRIMARY KEY COLLATE NOCASE,
+                default_decision TEXT NOT NULL,
+                built_in INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS policy_profile_rules (
+                profile_name TEXT NOT NULL,
+                pattern TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                PRIMARY KEY(profile_name, pattern),
+                FOREIGN KEY(profile_name) REFERENCES policy_profiles(name) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS workspace_bindings (
+                path_key TEXT PRIMARY KEY,
+                path_display TEXT NOT NULL,
+                profile_name TEXT NOT NULL,
+                FOREIGN KEY(profile_name) REFERENCES policy_profiles(name) ON DELETE RESTRICT
+            );
+            CREATE TABLE IF NOT EXISTS approval_requests (
+                request_id TEXT PRIMARY KEY,
+                requester TEXT NOT NULL,
+                approval_method TEXT,
+                server_id TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                arguments_digest TEXT NOT NULL,
+                workspace TEXT,
+                profile_name TEXT NOT NULL,
+                status TEXT NOT NULL,
+                token_digest TEXT,
+                created_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL,
+                decided_at_ms INTEGER,
+                consumed_at_ms INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS approval_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id TEXT NOT NULL,
+                at_ms INTEGER NOT NULL,
+                event TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                approval_method TEXT,
+                server_id TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                arguments_digest TEXT NOT NULL,
+                workspace TEXT,
+                profile_name TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS stats (
                 key TEXT PRIMARY KEY,
                 value INTEGER NOT NULL DEFAULT 0
@@ -250,7 +297,23 @@ impl CatalogStore {
             "consecutive_failures",
             "ALTER TABLE servers ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0",
         )?;
+        connection.execute_batch(
+            r#"
+            INSERT OR IGNORE INTO policy_profiles(name, default_decision, built_in)
+            VALUES
+                ('default', 'confirm', 1),
+                ('readonly', 'deny', 1),
+                ('developer', 'confirm', 1),
+                ('deploy', 'deny', 1);
+            INSERT OR IGNORE INTO policy_profile_rules(profile_name, pattern, decision)
+            SELECT 'default', pattern, decision FROM policy_rules;
+            "#,
+        )?;
         Ok(())
+    }
+
+    pub(crate) fn connection(&self) -> &Mutex<Connection> {
+        &self.connection
     }
 
     pub fn replace_server_snapshot(
@@ -635,21 +698,37 @@ impl CatalogStore {
     }
 
     pub fn set_policy(&self, pattern: &str, decision: EffectDecision) -> HubResult<()> {
+        crate::policy::validate_policy_pattern(pattern)?;
         let connection = self.connection.lock().expect("catalog mutex poisoned");
-        connection.execute(
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
+            r#"
+            INSERT INTO policy_profile_rules(profile_name, pattern, decision)
+            VALUES ('default', ?1, ?2)
+            ON CONFLICT(profile_name, pattern) DO UPDATE SET decision = excluded.decision
+            "#,
+            params![pattern, decision_as_str(decision)],
+        )?;
+        transaction.execute(
             r#"
             INSERT INTO policy_rules(pattern, decision) VALUES (?1, ?2)
             ON CONFLICT(pattern) DO UPDATE SET decision = excluded.decision
             "#,
             params![pattern, decision_as_str(decision)],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 
     pub fn policy_rules(&self) -> HubResult<Vec<(String, EffectDecision)>> {
         let connection = self.connection.lock().expect("catalog mutex poisoned");
         let mut statement = connection.prepare(
-            "SELECT pattern, decision FROM policy_rules ORDER BY pattern COLLATE NOCASE",
+            r#"
+            SELECT pattern, decision
+            FROM policy_profile_rules
+            WHERE profile_name = 'default'
+            ORDER BY pattern COLLATE NOCASE
+            "#,
         )?;
         let rows = statement
             .query_map([], |row| {

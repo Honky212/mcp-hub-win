@@ -1,5 +1,6 @@
 use globset::{GlobBuilder, GlobMatcher};
 
+use crate::error::{HubError, HubErrorCode, HubResult};
 use crate::model::EffectDecision;
 
 #[derive(Debug, Clone)]
@@ -17,6 +18,10 @@ impl Rule {
 
     pub fn deny(pattern: impl Into<String>) -> Self {
         Self::new(pattern.into(), EffectDecision::Deny)
+    }
+
+    pub fn confirm(pattern: impl Into<String>) -> Self {
+        Self::new(pattern.into(), EffectDecision::Confirm)
     }
 
     fn new(pattern: String, decision: EffectDecision) -> Self {
@@ -50,17 +55,24 @@ impl Rule {
 #[derive(Debug, Clone, Default)]
 pub struct PolicyEngine {
     rules: Vec<Rule>,
+    default_decision: Option<EffectDecision>,
 }
 
 impl PolicyEngine {
     pub fn from_rules(rules: impl IntoIterator<Item = Rule>) -> Self {
         Self {
             rules: rules.into_iter().collect(),
+            default_decision: None,
         }
     }
 
     pub fn with_rule(mut self, rule: Rule) -> Self {
         self.rules.push(rule);
+        self
+    }
+
+    pub fn with_default(mut self, decision: EffectDecision) -> Self {
+        self.default_decision = Some(decision);
         self
     }
 
@@ -76,12 +88,32 @@ impl PolicyEngine {
             .filter_map(|rule| rule.rank(&target).map(|rank| (rank, rule.decision)))
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, decision)| decision)
-            .unwrap_or(EffectDecision::Confirm)
+            .unwrap_or_else(|| self.default_decision.unwrap_or(EffectDecision::Confirm))
     }
 
     pub fn rules(&self) -> impl Iterator<Item = &Rule> {
         self.rules.iter()
     }
+}
+
+pub fn validate_policy_pattern(pattern: &str) -> HubResult<()> {
+    if pattern.trim().is_empty() || pattern.len() > 512 {
+        return Err(HubError::new(
+            HubErrorCode::InvalidArguments,
+            "policy pattern must contain 1 to 512 characters",
+        ));
+    }
+    GlobBuilder::new(pattern)
+        .case_insensitive(true)
+        .literal_separator(false)
+        .build()
+        .map(|_| ())
+        .map_err(|error| {
+            HubError::new(
+                HubErrorCode::InvalidArguments,
+                format!("invalid policy pattern {pattern:?}: {error}"),
+            )
+        })
 }
 
 impl Rule {
@@ -114,6 +146,17 @@ mod tests {
             policy.decide("new", "read_page", true),
             EffectDecision::Confirm
         );
+    }
+
+    #[test]
+    fn profile_default_is_used_only_when_no_rule_matches() {
+        let policy =
+            PolicyEngine::from_rules([Rule::confirm("docs/*")]).with_default(EffectDecision::Deny);
+        assert_eq!(
+            policy.decide("docs", "read", false),
+            EffectDecision::Confirm
+        );
+        assert_eq!(policy.decide("other", "write", false), EffectDecision::Deny);
     }
 
     #[test]

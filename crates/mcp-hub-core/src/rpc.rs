@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::approval::{ApprovalCaller, ApprovalMethod, ApprovalVerdict};
 use crate::config::{RefreshSchedule, StoragePolicy};
 use crate::error::HubError;
-use crate::model::{ItemKind, OutputBudget, SearchRequest, ServerConfig, ServerUpdate};
+use crate::model::{
+    EffectDecision, ItemKind, OutputBudget, SearchRequest, ServerConfig, ServerUpdate,
+};
 
 pub const RPC_MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -59,14 +62,19 @@ pub enum RpcRequest {
     CatalogSearch(SearchRequest),
     ToolInspect {
         reference: String,
+        #[serde(default)]
+        workspace: Option<String>,
     },
     ToolCall {
         reference: String,
         arguments: Value,
         #[serde(default)]
-        approved: bool,
+        approval_token: Option<String>,
         #[serde(default)]
         budget: Option<OutputBudget>,
+        #[serde(default)]
+        workspace: Option<String>,
+        caller: ApprovalCaller,
     },
     ItemRead {
         reference: String,
@@ -75,6 +83,43 @@ pub enum RpcRequest {
     PolicySet {
         pattern: String,
         decision: crate::model::EffectDecision,
+    },
+    PolicyProfileList,
+    PolicyProfileSet {
+        name: String,
+        default_decision: EffectDecision,
+    },
+    PolicyProfileDelete {
+        name: String,
+    },
+    PolicyRuleSet {
+        profile: String,
+        pattern: String,
+        decision: EffectDecision,
+    },
+    PolicyRuleRemove {
+        profile: String,
+        pattern: String,
+    },
+    WorkspaceBind {
+        profile: String,
+        path: String,
+    },
+    WorkspaceUnbind {
+        path: String,
+    },
+    WorkspaceList,
+    WorkspaceResolve {
+        path: String,
+    },
+    ApprovalDecide {
+        request_id: String,
+        verdict: ApprovalVerdict,
+        approver: ApprovalCaller,
+        approval_method: ApprovalMethod,
+    },
+    ApprovalList {
+        limit: usize,
     },
     SkillProfileEnable {
         profile: String,
@@ -117,6 +162,17 @@ impl RpcRequest {
             Self::ToolCall { .. } => "tool_call",
             Self::ItemRead { .. } => "item_read",
             Self::PolicySet { .. } => "policy_set",
+            Self::PolicyProfileList => "policy_profile_list",
+            Self::PolicyProfileSet { .. } => "policy_profile_set",
+            Self::PolicyProfileDelete { .. } => "policy_profile_delete",
+            Self::PolicyRuleSet { .. } => "policy_rule_set",
+            Self::PolicyRuleRemove { .. } => "policy_rule_remove",
+            Self::WorkspaceBind { .. } => "workspace_bind",
+            Self::WorkspaceUnbind { .. } => "workspace_unbind",
+            Self::WorkspaceList => "workspace_list",
+            Self::WorkspaceResolve { .. } => "workspace_resolve",
+            Self::ApprovalDecide { .. } => "approval_decide",
+            Self::ApprovalList { .. } => "approval_list",
             Self::SkillProfileEnable { .. } => "skill_profile_enable",
             Self::SkillProfileDisable { .. } => "skill_profile_disable",
             Self::SkillInspect { .. } => "skill_inspect",
