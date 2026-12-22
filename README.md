@@ -17,7 +17,7 @@
 
 Search and inspect operate on a local SQLite FTS5 catalog. Tool calls pass through an explicit policy before reaching an upstream server. Model-visible results default to 16 KiB and 20 array items; complete results are cached locally when truncation occurs.
 
-Policy can be selected by workspace through named Policy Profiles. `confirm` calls require a daemon-issued one-time approval credential; the MCP Gateway has no approval capability and never receives that credential.
+Policy can be selected by workspace through named Policy Profiles. `confirm` calls require either a CLI one-time token or a desktop-scheduled admission. The MCP Gateway has no approval capability and never receives a reusable credential.
 
 Long-running operation is bounded by default:
 
@@ -171,6 +171,16 @@ mcp-hub call docs/search_openai_docs --arguments '{"query":"Responses API"}'
 mcp-hub approval list --limit 50
 ```
 
+The local desktop approval queue uses the same daemon boundary intended for a future GUI:
+
+```powershell
+mcp-hub approval pending
+mcp-hub approval approve <request-id>
+mcp-hub approval deny <request-id>
+```
+
+Desktop approval stores `admitted` and returns no token. When `hub_call` retries the exact same operation, the Gateway privately supplies the continuation request ID; the daemon atomically consumes the admission before the upstream call. The model never sees the request ID and only receives a retryable `approval_pending` response.
+
 Approval audit records status changes, actor labels, method, operation identity, and argument digest, but never the raw token or full arguments. The trust boundary is documented in [workflow5-policy-approval-trust-model.md](docs/workflow5-policy-approval-trust-model.md).
 
 ## Use the single MCP gateway
@@ -181,7 +191,7 @@ Register this command as one stdio MCP server in an MCP-capable client:
 target\release\mcp-hub-gateway.exe
 ```
 
-The gateway definition stays four tools regardless of how many upstream tools are cataloged. `hub_call` cannot grant approval; a call requiring confirmation returns an error until a user changes policy through the CLI.
+The gateway definition stays four tools regardless of how many upstream tools are cataloged. `hub_call` cannot grant approval. A confirm call returns a retryable pending status until a user approves through the CLI or desktop queue, or an explicit policy rule allows it.
 
 ## Connect a real MCP client
 

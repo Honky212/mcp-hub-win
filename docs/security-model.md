@@ -24,7 +24,11 @@ Policy Profiles are resolved by a daemon-canonicalized workspace binding. `deny`
 
 For a `confirm` operation, the daemon creates a pending request bound to requester, Server, Tool, canonical arguments digest, workspace, profile, and expiry. Only a trusted local confirmation adapter can submit an approve or deny decision.
 
-On approval, the daemon returns a random short-lived token once and stores only its SHA-256 digest. The token exists in adapter memory and the retried RPC frame; it is never printed, configured, logged, cached, or stored in SQLite. Before an upstream call, the daemon atomically consumes the credential after validating every bound field. Reuse and operation mismatch are rejected. Consumption happens before the upstream request, so failure cannot restore the credential.
+CLI approval returns a random short-lived token once and the daemon stores only its SHA-256 digest. The token exists in CLI memory and the retried RPC frame; it is never configured, logged, cached, or stored in SQLite.
+
+Desktop approval is stronger against handoff: the daemon changes the request to `admitted` and returns no token. The Gateway stores the private continuation request ID only in process memory, removes it from the model-visible error, and supplies it only when the exact same `hub_call` retries. The daemon validates every bound field and atomically consumes the admission before calling upstream.
+
+Reuse and operation mismatch are rejected. Consumption happens before the upstream request, so failure cannot restore either a CLI token or a desktop admission.
 
 The Gateway exposes no approval operation and `hub_call` always sends no token. A same-user malicious process remains outside the authenticated process boundary because all current-user processes can open the user's Named Pipe. Audit caller and method labels are declarations, not cryptographic proofs of process identity.
 
@@ -45,4 +49,4 @@ The daemon listens only on a Windows named pipe. It does not bind TCP. Every pip
 - The cache is protected by the current user's profile ACL, not application-level encryption.
 - A stdio MCP server still runs with the current user's full operating-system privileges even though its inherited environment is minimized.
 - Same-user local processes can use the current-user Named Pipe; Gateway self-approval relies on capability separation rather than cryptographic process authentication.
-- Desktop confirmation is deferred until a safe delivery model exists that does not hand a reusable token to an MCP caller.
+- A GUI is not included yet; desktop scheduling currently uses the local queue commands and the same RPCs intended for a future GUI.

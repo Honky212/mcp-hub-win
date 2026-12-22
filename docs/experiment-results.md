@@ -1,6 +1,6 @@
 ﻿# mcp-hub-win v0.2 Experiment Results
 
-- Run time (UTC): 2026-12-22T10:56:44Z
+- Run time (UTC): 2026-12-22T11:11:21Z
 - Windows: Microsoft Windows NT 10.0.26300.0
 - Rust: rustc 1.100.1 (20ddd0171 2026-11-25)
 - Upstream fixture tools: 100
@@ -10,7 +10,7 @@
 - Gateway tool count: 4
 - Local searches recorded: 2
 - Tool inspects recorded: 1
-- Upstream tool calls recorded: 2
+- Upstream tool calls recorded: 3
 - Large output visible bytes: 396
 - Large output truncated: True
 - Full result cache path was created: true
@@ -20,6 +20,7 @@
 - Dynamic nested skill export: pass
 - Workspace Policy Profile selection: pass
 - One-time approval issuance and consumption: pass
+- Desktop approval admission and replay rejection: pass
 - Raw approval token persistence check: pass
 
 ## Hypothesis results

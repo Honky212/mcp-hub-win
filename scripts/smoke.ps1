@@ -45,6 +45,55 @@ function Assert-HubFailure {
     }
 }
 
+function Invoke-HubRpc {
+    param(
+        [string]$DataRoot,
+        [hashtable]$Request
+    )
+
+    $normalized = ($DataRoot -replace '/', '\').ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normalized))
+    }
+    finally {
+        $sha.Dispose()
+    }
+    $suffix = (($digest[0..7] | ForEach-Object { $_.ToString("x2") }) -join "")
+    $pipeName = "mcp-hub-v1-$suffix"
+    $client = New-Object System.IO.Pipes.NamedPipeClientStream(
+        ".",
+        $pipeName,
+        [System.IO.Pipes.PipeDirection]::InOut,
+        [System.IO.Pipes.PipeOptions]::None
+    )
+    try {
+        $client.Connect(5000)
+        $json = ($Request | ConvertTo-Json -Depth 20 -Compress) + "`n"
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+        $client.Write($bytes, 0, $bytes.Length)
+        $client.Flush()
+        $buffer = New-Object byte[] 65536
+        $response = New-Object System.IO.MemoryStream
+        while ($true) {
+            $read = $client.Read($buffer, 0, $buffer.Length)
+            if ($read -le 0) {
+                break
+            }
+            $newline = [Array]::IndexOf($buffer, [byte]10, 0, $read)
+            if ($newline -ge 0) {
+                $response.Write($buffer, 0, $newline)
+                break
+            }
+            $response.Write($buffer, 0, $read)
+        }
+        return ([System.Text.Encoding]::UTF8.GetString($response.ToArray()) | ConvertFrom-Json)
+    }
+    finally {
+        $client.Dispose()
+    }
+}
+
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 $env:MCP_HUB_DATA_ROOT = $testRoot
 $env:MCP_HUB_DAEMON_BIN = $daemon
@@ -65,6 +114,10 @@ try {
     Invoke-HubJson @(
         "policy", "rule", "set", "smoke",
         "fixture/fixture_large", "confirm"
+    ) | Out-Null
+    Invoke-HubJson @(
+        "policy", "rule", "set", "smoke",
+        "fixture/fixture_write", "confirm"
     ) | Out-Null
     Invoke-HubJson @("workspace", "bind", "smoke", "--path", $testRoot) | Out-Null
     $resolvedWorkspace = Invoke-HubJson @("workspace", "resolve", "--path", $testRoot)
@@ -115,6 +168,80 @@ try {
     $stateText = [System.Text.Encoding]::UTF8.GetString($stateBytes)
     Assert-True (-not $stateText.Contains("mh_ap1_")) "raw approval token must not be stored"
     Assert-True (-not $stateText.Contains("never-persist")) "full tool arguments must not be stored in approval audit"
+
+    $desktopArguments = @{ value = "desktop-smoke" }
+    $gatewayPending = Invoke-HubRpc -DataRoot $testRoot -Request @{
+        version = 4
+        id = "desktop-pending"
+        method = "tool_call"
+        reference = "fixture/fixture_write"
+        arguments = $desktopArguments
+        approval_token = $null
+        approval_request_id = $null
+        budget = $null
+        workspace = $testRoot
+        caller = "gateway"
+    }
+    Assert-True (
+        $gatewayPending.error.code -eq "approval_required"
+    ) "Gateway confirm call must create a pending approval"
+    $desktopRequestId = $gatewayPending.error.details.approval_id
+    Assert-True (
+        -not [string]::IsNullOrWhiteSpace($desktopRequestId)
+    ) "pending approval must expose its private continuation ID to the requester RPC"
+
+    $desktopQueue = Invoke-HubJson @("approval", "pending")
+    Assert-True (
+        @($desktopQueue.approvals | Where-Object { $_.request_id -eq $desktopRequestId }).Count -eq 1
+    ) "desktop queue must list the pending Gateway request"
+
+    $desktopAdmission = Invoke-HubJson @(
+        "approval", "approve", $desktopRequestId
+    )
+    Assert-True (
+        $desktopAdmission.status -eq "admitted"
+    ) "desktop approval must admit without issuing a token"
+    Assert-True (
+        $null -eq $desktopAdmission.token
+    ) "desktop approval must not return a token"
+
+    $gatewayRetry = Invoke-HubRpc -DataRoot $testRoot -Request @{
+        version = 4
+        id = "desktop-retry"
+        method = "tool_call"
+        reference = "fixture/fixture_write"
+        arguments = $desktopArguments
+        approval_token = $null
+        approval_request_id = $desktopRequestId
+        budget = $null
+        workspace = $testRoot
+        caller = "gateway"
+    }
+    Assert-True (
+        $gatewayRetry.result.preview.written -eq $true
+    ) "exact Gateway retry must consume desktop admission"
+
+    $gatewayReuse = Invoke-HubRpc -DataRoot $testRoot -Request @{
+        version = 4
+        id = "desktop-reuse"
+        method = "tool_call"
+        reference = "fixture/fixture_write"
+        arguments = $desktopArguments
+        approval_token = $null
+        approval_request_id = $desktopRequestId
+        budget = $null
+        workspace = $testRoot
+        caller = "gateway"
+    }
+    Assert-True (
+        $gatewayReuse.error.code -eq "approval_invalid"
+    ) "desktop admission must not replay"
+
+    $desktopAudit = Invoke-HubJson @("approval", "list", "--limit", "100")
+    $desktopAuditText = $desktopAudit | ConvertTo-Json -Depth 10 -Compress
+    Assert-True ($desktopAuditText.Contains('"admitted"')) "desktop approval must be audited"
+    Assert-True ($desktopAuditText.Contains('"desktop_interactive"')) "desktop method must be audited"
+    Assert-True (-not $desktopAuditText.Contains("desktop-smoke")) "desktop approval audit must omit full arguments"
 
     Assert-HubFailure @(
         "call", "fixture/fixture_write",
@@ -184,6 +311,7 @@ try {
 - Dynamic nested skill export: pass
 - Workspace Policy Profile selection: pass
 - One-time approval issuance and consumption: pass
+- Desktop approval admission and replay rejection: pass
 - Raw approval token persistence check: pass
 
 ## Hypothesis results

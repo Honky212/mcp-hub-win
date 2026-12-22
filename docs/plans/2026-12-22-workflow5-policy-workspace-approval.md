@@ -369,18 +369,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\smoke.ps1
 
 Expected: build succeeds and smoke prints `MCP_HUB_EXPERIMENT_PASSED`.
 
-### Task 6: Deferred desktop confirmation adapter
+### Task 6: Desktop confirmation adapter (superseded of original deferral)
 
 **Files:**
 - Modify: `docs/workflow5-policy-approval-trust-model.md` only in this plan.
 
 - [x] **Step 1: Keep the adapter out of the MCP process**
 
-The future desktop adapter is a separate current-user binary using the same daemon protocol. It may list and decide pending approvals, but must not be launched, invoked, or controlled through Gateway tools.
+The desktop adapter remains outside the MCP process and Gateway tool surface. The follow-up scheduler plan implements a local queue adapter and private Gateway continuation.
 
 - [x] **Step 2: Define safe token delivery before implementation**
 
-A desktop adapter cannot simply receive a CLI-style raw token and pass it to the original requester: that would create a token handoff path. The future implementation must either let the original daemon request remain pending and atomically execute it when approved, or add a one-time claim bound to the original RPC request. No desktop UI is implemented until this delivery model and its tests are specified.
+A desktop adapter does not receive a CLI raw token. The implemented model is specified and tested in `docs/plans/2026-12-22-workflow5-desktop-approval-scheduler.md`: desktop approval stores `admitted`, while the Gateway privately retains the continuation request ID and the daemon atomically consumes it on exact retry.
 
 ### Task 7: Commit and finish
 

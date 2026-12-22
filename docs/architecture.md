@@ -46,9 +46,9 @@ Workflow-4 benchmarks distinguish three layers: canonical MCP definition bytes, 
 1. Resolve `server/tool` to its stored schema and annotation hint.
 2. Canonicalize the caller's workspace and select the longest bound Policy Profile, or `default` when no binding matches.
 3. Evaluate the profile's explicit rules and profile default. `deny` is decided before approval creation or token consumption.
-4. For `confirm` without a credential, create a pending approval bound to requester, Server, Tool, canonical arguments digest, workspace, and profile. Return its ID and expiry to the caller.
-5. A trusted local adapter may explicitly decide the pending request. The daemon returns one raw short-lived token and stores only its SHA-256 digest.
-6. For `confirm` with a token, atomically verify and consume it before starting the upstream call. A token is never restored after failure.
+4. For `confirm` without a credential, create a pending approval bound to requester, Server, Tool, canonical arguments digest, workspace, and profile.
+5. CLI approval returns one raw short-lived token and stores only its SHA-256 digest. Desktop approval stores `admitted` and returns no token. The Gateway keeps its continuation ID private and shows the model only `approval_pending`.
+6. On exact CLI token retry or Gateway continuation retry, atomically verify and consume the credential before starting upstream. A credential is never restored after failure.
 7. Send exactly one MCP `tools/call`.
 8. Reject raw results over 32 MiB.
 9. Save a large complete result in the local cache.
