@@ -15,7 +15,7 @@ mcp-hub-gateway.exe ───────┼────────────
          catalog/cache result budgets  HTTP / stdio
 ```
 
-The daemon owns configuration, the catalog database, policy rules, active MCP sessions, profiles, statistics, and cached full results. Clients do not open the database directly.
+The daemon owns configuration, the catalog database, Policy Profiles, workspace bindings, approval requests and audit events, active MCP sessions, statistics, and cached full results. Clients do not open the database directly.
 
 The named pipe name includes a hash of the normalized data-root path. Every pipe instance uses a protected DACL with one full-access ACE for the current user's SID and rejects remote clients. Each frame is newline-delimited JSON and is limited to 8 MiB. Requests and responses carry the daemon protocol version and a unique request ID.
 
@@ -44,12 +44,16 @@ Workflow-4 benchmarks distinguish three layers: canonical MCP definition bytes, 
 ## Invocation
 
 1. Resolve `server/tool` to its stored schema and annotation hint.
-2. Evaluate local policy. Deny and confirmation are decided before an upstream call.
-3. Send exactly one MCP `tools/call`.
-4. Reject raw results over 32 MiB.
-5. Save a large complete result in the local cache.
-6. Prune arrays and text until the explicit output envelope fits the requested budget.
-7. Return truncation facts and the saved path.
+2. Canonicalize the caller's workspace and select the longest bound Policy Profile, or `default` when no binding matches.
+3. Evaluate the profile's explicit rules and profile default. `deny` is decided before approval creation or token consumption.
+4. For `confirm` without a credential, create a pending approval bound to requester, Server, Tool, canonical arguments digest, workspace, and profile. Return its ID and expiry to the caller.
+5. A trusted local adapter may explicitly decide the pending request. The daemon returns one raw short-lived token and stores only its SHA-256 digest.
+6. For `confirm` with a token, atomically verify and consume it before starting the upstream call. A token is never restored after failure.
+7. Send exactly one MCP `tools/call`.
+8. Reject raw results over 32 MiB.
+9. Save a large complete result in the local cache.
+10. Prune arrays and text until the explicit output envelope fits the requested budget.
+11. Return truncation facts and the saved path.
 
 ## Skills
 
@@ -69,3 +73,5 @@ exports\
 ```
 
 Secrets are stored separately in Windows Credential Manager.
+
+SQLite approval tables store operation identity, canonical argument digests, requester and approval-method labels, status, timestamps, and token digests. Raw approval tokens and complete tool arguments are never persisted.

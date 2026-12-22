@@ -17,6 +17,8 @@
 
 Search and inspect operate on a local SQLite FTS5 catalog. Tool calls pass through an explicit policy before reaching an upstream server. Model-visible results default to 16 KiB and 20 array items; complete results are cached locally when truncation occurs.
 
+Policy can be selected by workspace through named Policy Profiles. `confirm` calls require a daemon-issued one-time approval credential; the MCP Gateway has no approval capability and never receives that credential.
+
 Long-running operation is bounded by default:
 
 - The named pipe has a protected DACL containing only the current user's SID.
@@ -146,6 +148,30 @@ mcp-hub policy set "docs/delete_*" deny
 ```
 
 Tool annotations such as `readOnlyHint` are displayed as untrusted hints and do not authorize execution.
+
+### Workspace Policy Profiles and one-time approval
+
+The built-in profile names are templates, not automatic grants. `default` and `developer` default to `confirm`; `readonly` and `deploy` default to `deny`. Add Server/Tool rules to each profile:
+
+```powershell
+mcp-hub policy profile list
+mcp-hub policy profile set project --default deny
+mcp-hub policy rule set project "docs/*" allow
+mcp-hub policy rule set project "docs/delete_everything" deny
+mcp-hub workspace bind project --path .
+mcp-hub workspace resolve --path .
+```
+
+The most specific bound workspace path selects the profile. A call without a matching binding uses `default`. `mcp-hub inspect` and `mcp-hub call` use the current directory unless global `--workspace <path>` is supplied.
+
+An interactive CLI call prompts after the daemon returns the pending approval identity. `--approved` records an explicit non-interactive CLI decision. In both cases the daemon issues a short-lived token bound to requester, Server, Tool, canonical argument digest, workspace, and profile; the CLI keeps it only in memory and retries the exact call once. Reuse, argument changes, tool changes, expiration, or a newly added `deny` rule reject the token. A failed upstream call does not restore it.
+
+```powershell
+mcp-hub call docs/search_openai_docs --arguments '{"query":"Responses API"}'
+mcp-hub approval list --limit 50
+```
+
+Approval audit records status changes, actor labels, method, operation identity, and argument digest, but never the raw token or full arguments. The trust boundary is documented in [workflow5-policy-approval-trust-model.md](docs/workflow5-policy-approval-trust-model.md).
 
 ## Use the single MCP gateway
 

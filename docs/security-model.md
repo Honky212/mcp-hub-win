@@ -18,6 +18,16 @@ Stdio MCP servers are child processes running with the current user's operating-
 
 Tool annotations are hints only. Policy is controlled locally. New tools default to `confirm`; explicit deny rules override execution. The gateway has no approval parameter, so an MCP-only agent cannot approve a side effect by itself.
 
+Policy Profiles are resolved by a daemon-canonicalized workspace binding. `deny` is checked before any approval request is created and again before token consumption or execution. Workspace context and profile names select policy; untrusted callers cannot grant their own policy.
+
+## Approval credentials
+
+For a `confirm` operation, the daemon creates a pending request bound to requester, Server, Tool, canonical arguments digest, workspace, profile, and expiry. Only a trusted local confirmation adapter can submit an approve or deny decision.
+
+On approval, the daemon returns a random short-lived token once and stores only its SHA-256 digest. The token exists in adapter memory and the retried RPC frame; it is never printed, configured, logged, cached, or stored in SQLite. Before an upstream call, the daemon atomically consumes the credential after validating every bound field. Reuse and operation mismatch are rejected. Consumption happens before the upstream request, so failure cannot restore the credential.
+
+The Gateway exposes no approval operation and `hub_call` always sends no token. A same-user malicious process remains outside the authenticated process boundary because all current-user processes can open the user's Named Pipe. Audit caller and method labels are declarations, not cryptographic proofs of process identity.
+
 ## Secrets
 
 Secrets live in Windows Credential Manager. Configuration stores only a credential reference. `auth set` reads input without echo. Logs and statistics store method names, counts, durations, and byte totals, not tool arguments, credentials, resource bodies, or full tool output.
@@ -34,3 +44,5 @@ The daemon listens only on a Windows named pipe. It does not bind TCP. Every pip
 - Prompt injection remains possible in displayed content. Policy gates execution but cannot make untrusted content trustworthy.
 - The cache is protected by the current user's profile ACL, not application-level encryption.
 - A stdio MCP server still runs with the current user's full operating-system privileges even though its inherited environment is minimized.
+- Same-user local processes can use the current-user Named Pipe; Gateway self-approval relies on capability separation rather than cryptographic process authentication.
+- Desktop confirmation is deferred until a safe delivery model exists that does not hand a reusable token to an MCP caller.

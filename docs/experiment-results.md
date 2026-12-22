@@ -1,6 +1,6 @@
 ﻿# mcp-hub-win v0.2 Experiment Results
 
-- Run time (UTC): 2026-12-21T15:04:56Z
+- Run time (UTC): 2026-12-22T10:56:44Z
 - Windows: Microsoft Windows NT 10.0.26300.0
 - Rust: rustc 1.100.1 (20ddd0171 2026-11-25)
 - Upstream fixture tools: 100
@@ -18,6 +18,9 @@
 - Managed skill export check: pass
 - Static manifest skill export with entry pin: pass
 - Dynamic nested skill export: pass
+- Workspace Policy Profile selection: pass
+- One-time approval issuance and consumption: pass
+- Raw approval token persistence check: pass
 
 ## Hypothesis results
 
@@ -31,8 +34,8 @@
 | H6: selected skill export | pass | Only the two enabled fixture skills were exported |
 | H7: timeout isolation | pass | Automated concurrent fixture test timed out one server while a healthy server completed discovery |
 | H8: full MCP Skills extension | pass | Paginated static manifest, dynamic directory traversal, digest/size validation, pin enforcement, conflict diagnosis, and verified export pass |
-| H9: real client Gateway loop | pass | DeepSeek Harness Web and headless runs initialize the Gateway, expose four namespaced tools, select `hub_search`, and return the three `dsh_smoke` references through an actual model turn |
-| H10: bounded Gateway context | workload-dependent | DeepSeek Harness reports 31.02% fewer first-request tokens for the named-tool microtask, but a simple semantic task uses more whole-turn tokens because progressive dispatch requires additional model steps; see `docs/benchmarks/workflow4-results.md` |
+| H9: real client Gateway loop | pass | DeepSeek Harness Web and headless runs initialize the Gateway, expose four namespaced tools, select hub_search, and return the three dsh_smoke references through an actual model turn |
+| H10: bounded Gateway context | workload-dependent | DeepSeek Harness reports 31.02% fewer first-request tokens for the named-tool microtask, but a simple semantic task uses more whole-turn tokens because progressive dispatch requires additional model steps; see docs/benchmarks/workflow4-results.md |
 
 Provider-specific token counts are intentionally not inferred from byte counts.
 

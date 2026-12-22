@@ -61,19 +61,33 @@ try {
     $refresh = Invoke-HubJson @("server", "refresh", "fixture")
     Assert-True ($refresh.tools -eq 100) "fixture must expose exactly 100 tools"
 
+    Invoke-HubJson @("policy", "profile", "set", "smoke", "--default", "deny") | Out-Null
+    Invoke-HubJson @(
+        "policy", "rule", "set", "smoke",
+        "fixture/fixture_large", "confirm"
+    ) | Out-Null
+    Invoke-HubJson @("workspace", "bind", "smoke", "--path", $testRoot) | Out-Null
+    $resolvedWorkspace = Invoke-HubJson @("workspace", "resolve", "--path", $testRoot)
+    Assert-True ($resolvedWorkspace.profile -eq "smoke") "bound workspace must select its profile"
+
     [System.IO.File]::WriteAllText($requestLog, "")
     $search = Invoke-HubJson @("search", "deterministic", "--tools", "--limit", "5")
     Assert-True ($search.Count -gt 0) "search must return compact references"
     Assert-True ($null -eq $search[0].input_schema) "search must not return tool schemas"
 
-    $inspect = Invoke-HubJson @("inspect", "fixture/fixture_large")
-    Assert-True ($inspect.policy -eq "confirm") "new tools must default to confirm"
+    $inspect = Invoke-HubJson @(
+        "--workspace", $testRoot,
+        "inspect", "fixture/fixture_large"
+    )
+    Assert-True ($inspect.policy -eq "confirm") "profile rule must override the profile default"
+    Assert-True ($inspect.profile -eq "smoke") "inspect must report the selected profile"
     $upstreamRequestsDuringLocalDiscovery = @(Get-Content -LiteralPath $requestLog | Where-Object { $_ }).Count
     Assert-True ($upstreamRequestsDuringLocalDiscovery -eq 0) "search and inspect must not contact the upstream fixture"
 
     $large = Invoke-HubJson @(
+        "--workspace", $testRoot,
         "call", "fixture/fixture_large",
-        "--arguments", '{\"items\":20000}',
+        "--arguments", '{\"items\":20000,\"smokeApprovalSentinel\":\"never-persist\"}',
         "--approved",
         "--max-bytes", "4096",
         "--max-items", "3"
@@ -81,6 +95,26 @@ try {
     Assert-True ($large.truncated -eq $true) "large output must be truncated"
     Assert-True ($large.model_visible_bytes -le 4096) "preview must obey max_bytes"
     Assert-True (Test-Path -LiteralPath $large.full_result_path) "full result must be saved"
+    $approvalAudit = Invoke-HubJson @("approval", "list", "--limit", "50")
+    $auditText = $approvalAudit | ConvertTo-Json -Depth 10 -Compress
+    Assert-True ($auditText.Contains('"issued"')) "approved call must issue a token"
+    Assert-True ($auditText.Contains('"consumed"')) "approved call must consume a token"
+    $stateStream = [System.IO.File]::Open(
+        (Join-Path $testRoot "state.sqlite3"),
+        [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Read,
+        [System.IO.FileShare]::ReadWrite
+    )
+    try {
+        $stateBytes = New-Object byte[] $stateStream.Length
+        [void]$stateStream.Read($stateBytes, 0, $stateBytes.Length)
+    }
+    finally {
+        $stateStream.Dispose()
+    }
+    $stateText = [System.Text.Encoding]::UTF8.GetString($stateBytes)
+    Assert-True (-not $stateText.Contains("mh_ap1_")) "raw approval token must not be stored"
+    Assert-True (-not $stateText.Contains("never-persist")) "full tool arguments must not be stored in approval audit"
 
     Assert-HubFailure @(
         "call", "fixture/fixture_write",
@@ -148,6 +182,9 @@ try {
 - Managed skill export check: pass
 - Static manifest skill export with entry pin: pass
 - Dynamic nested skill export: pass
+- Workspace Policy Profile selection: pass
+- One-time approval issuance and consumption: pass
+- Raw approval token persistence check: pass
 
 ## Hypothesis results
 
@@ -161,6 +198,8 @@ try {
 | H6: selected skill export | pass | Only the two enabled fixture skills were exported |
 | H7: timeout isolation | pass | Automated concurrent fixture test timed out one server while a healthy server completed discovery |
 | H8: full MCP Skills extension | pass | Paginated static manifest, dynamic directory traversal, digest/size validation, pin enforcement, conflict diagnosis, and verified export pass |
+| H9: real client Gateway loop | pass | DeepSeek Harness Web and headless runs initialize the Gateway, expose four namespaced tools, select `hub_search`, and return the three `dsh_smoke` references through an actual model turn |
+| H10: bounded Gateway context | workload-dependent | DeepSeek Harness reports 31.02% fewer first-request tokens for the named-tool microtask, but a simple semantic task uses more whole-turn tokens because progressive dispatch requires additional model steps; see `docs/benchmarks/workflow4-results.md` |
 
 Provider-specific token counts are intentionally not inferred from byte counts.
 
