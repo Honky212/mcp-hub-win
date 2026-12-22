@@ -25,7 +25,7 @@ The interactive CLI is the first trusted confirmation adapter. It shows the serv
 
 The CLI process may hold the raw token briefly in memory between `ApprovalDecide` and the retried `ToolCall`. It must not print, persist, cache, or include the token in logs.
 
-The desktop adapter is another trusted confirmation adapter. It lists pending requests and sets a decision to `admitted` or `denied`. It never receives a token: an admitted request has no token digest and can only continue the original Gateway operation. A future GUI uses these same daemon RPCs and must remain absent from the Gateway tool surface.
+The desktop adapter is another trusted confirmation adapter. It lists pending requests and sets a decision to `admitted` or `denied`. It never receives a token: an admitted request has no token digest and can only continue the original Gateway operation. The tray and a future full GUI use these same daemon RPCs and must remain absent from the Gateway tool surface.
 
 ### MCP Gateway
 
@@ -130,7 +130,7 @@ Audit records never contain the raw token or full argument object. `ApprovalList
 
 ## Desktop approval scheduling model
 
-The implemented scheduler uses an admission state instead of token transfer:
+The implemented tray scheduler uses an admission state instead of token transfer:
 
 1. A Gateway `hub_call` resolving to `confirm` creates a pending request.
 2. The daemon gives the request ID only to the Gateway, which stores it privately and returns a sanitized `approval_pending` result to the model.

@@ -13,6 +13,7 @@
   - `hub_inspect`
   - `hub_call`
   - `hub_read`
+- `mcp-hub-tray`: native Windows tray status and desktop approval surface.
 - `mcp-hub-fixture`: deterministic MCP server used by tests and the smoke experiment.
 
 Search and inspect operate on a local SQLite FTS5 catalog. Tool calls pass through an explicit policy before reaching an upstream server. Model-visible results default to 16 KiB and 20 array items; complete results are cached locally when truncation occurs.
@@ -66,8 +67,9 @@ store, provide its SHA-1 thumbprint:
 ```
 
 Signing runs before checksums and ZIP creation. The packager signs
-`mcp-hub.exe`, `mcp-hubd.exe`, and `mcp-hub-gateway.exe`, verifies each
-Authenticode result, and never claims success without a valid signature.
+`mcp-hub.exe`, `mcp-hubd.exe`, `mcp-hub-gateway.exe`, and `mcp-hub-tray.exe`,
+verifies each Authenticode result, and never claims success without a valid
+signature.
 
 Install per user without administrator rights:
 
@@ -95,6 +97,18 @@ run/uninstall/purge lifecycle in a temporary tree with:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-package-lifecycle.ps1
 ```
+
+## Use the tray approval surface
+
+Run `mcp-hub-tray.exe` from the installed directory or release package:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\mcp-hub\mcp-hub-tray.exe"
+```
+
+The tray shows whether the daemon is reachable and how many approvals are pending. Right-click the icon to review approvals, refresh, explicitly start the daemon, or inspect health and local cache usage. Reviewing a request shows the requester, Server/Tool, Profile, workspace, canonical argument digest, and remaining lifetime; Yes approves once, No denies, and Cancel skips the remaining queue. The tray never receives raw tool arguments, a CLI approval token, or a Gateway continuation ID.
+
+Periodic tray polling is passive and does not start an absent daemon. Only the explicit `Start daemon / refresh` menu action invokes daemon autostart.
 
 ## Try the deterministic demo
 
@@ -349,7 +363,7 @@ The smoke script creates an isolated temporary data root, catalogs 100 fixture t
 
 ## Current limitations
 
-- No WinFsp, ProjFS, filesystem mount, tray UI, GUI, or service.
+- No WinFsp, ProjFS, filesystem mount, full management GUI, or service.
 - No interactive OAuth, sampling, elicitation, or MCP prompt forwarding.
 - Search and inspect require a prior successful server refresh.
 - The daemon and gateway communicate on Windows only.

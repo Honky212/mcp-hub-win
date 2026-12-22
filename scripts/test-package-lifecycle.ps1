@@ -81,6 +81,9 @@ try {
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '^mcp-hub 0\.3\.0$') {
         throw "Installed executable returned an unexpected version: $version"
     }
+    if (-not (Test-Path -LiteralPath (Join-Path $installDir 'mcp-hub-tray.exe') -PathType Leaf)) {
+        throw 'Installed package did not include mcp-hub-tray.exe'
+    }
 
     $marker = Join-Path $dataRoot 'preserve.txt'
     'preserve-me' | Set-Content -LiteralPath $marker -Encoding ASCII

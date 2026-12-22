@@ -6,6 +6,7 @@
 mcp-hub.exe ───────────────┐
                            │ named pipe, versioned JSON RPC
 mcp-hub-gateway.exe ───────┼──────────────┐
+mcp-hub-tray.exe ──────────┤              │
                            ▼              ▼
                         mcp-hubd: per-user daemon
                            │
@@ -38,6 +39,8 @@ Once per minute, maintenance removes expired or over-quota result cache files an
 ## Client integration
 
 Clients launch `mcp-hub-gateway.exe` as a stdio MCP server and never open the daemon database directly. Codex configuration uses `[mcp_servers]`; DeepSeek Harness Web integrates the Gateway as one `servers.hub` entry under its existing `dsh-mcp-manager`. `mcp-hub client inspect` remains read-only. `mcp-hub client configure` plans by default, merges only the Gateway registration, writes atomically after `--apply`, and stores digest-bound original bytes under the daemon data root. `mcp-hub client undo` restores or removes that one registration only while the target still matches the digest produced by apply, unless `--force` is explicit.
+
+`mcp-hub-tray.exe` is another local named-pipe client. A background worker uses the same typed RPC client for `doctor`, approval queue listing, explicit daemon autostart, and desktop approval decisions. The UI thread only renders a native tray icon, context menu, notifications, and approval prompts. The tray is absent from the Gateway tool list and cannot obtain approval tokens or Gateway continuation IDs.
 
 Workflow-4 benchmarks distinguish three layers: canonical MCP definition bytes, DeepSeek Harness provider-reported usage, and the Harness token-meter context breakdown. They are intentionally never collapsed into a single "token" number.
 

@@ -66,7 +66,7 @@ if ($metadata.product -ne 'mcp-hub-win') {
 
 $signatureCount = 0
 $unsigned = @()
-foreach ($executable in @('mcp-hub.exe', 'mcp-hubd.exe', 'mcp-hub-gateway.exe')) {
+foreach ($executable in @('mcp-hub.exe', 'mcp-hubd.exe', 'mcp-hub-gateway.exe', 'mcp-hub-tray.exe')) {
     $path = Join-Path $root $executable
     $signature = Get-AuthenticodeSignature -LiteralPath $path
     if ($signature.Status -eq 'Valid') {

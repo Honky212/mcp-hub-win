@@ -4,6 +4,7 @@ members = [
     "crates/mcp-hubd",
     "crates/mcp-hub-cli",
     "crates/mcp-hub-gateway",
+    "crates/mcp-hub-tray",
     "crates/mcp-hub-fixture",
 ]
 resolver = "3"
@@ -54,7 +55,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
 ] }
 zeroize = { version = "1.8", features = ["derive"] }
 

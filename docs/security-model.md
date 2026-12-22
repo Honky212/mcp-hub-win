@@ -32,6 +32,8 @@ Reuse and operation mismatch are rejected. Consumption happens before the upstre
 
 The Gateway exposes no approval operation and `hub_call` always sends no token. A same-user malicious process remains outside the authenticated process boundary because all current-user processes can open the user's Named Pipe. Audit caller and method labels are declarations, not cryptographic proofs of process identity.
 
+`mcp-hub-tray.exe` is a trusted local desktop adapter for approval queue listing and decisions. It never receives a CLI token, a Gateway continuation ID, or raw tool arguments. Like the CLI, its `desktop` caller label is a protocol declaration rather than cryptographic process identity.
+
 ## Secrets
 
 Secrets live in Windows Credential Manager. Configuration stores only a credential reference. `auth set` reads input without echo. Logs and statistics store method names, counts, durations, and byte totals, not tool arguments, credentials, resource bodies, or full tool output.
@@ -49,4 +51,4 @@ The daemon listens only on a Windows named pipe. It does not bind TCP. Every pip
 - The cache is protected by the current user's profile ACL, not application-level encryption.
 - A stdio MCP server still runs with the current user's full operating-system privileges even though its inherited environment is minimized.
 - Same-user local processes can use the current-user Named Pipe; Gateway self-approval relies on capability separation rather than cryptographic process authentication.
-- A GUI is not included yet; desktop scheduling currently uses the local queue commands and the same RPCs intended for a future GUI.
+- The tray provides approval and status dialogs but is not a full management GUI.

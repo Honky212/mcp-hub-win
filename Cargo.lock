@@ -1007,6 +1007,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcp-hub-tray"
+version = "0.3.0"
+dependencies = [
+ "mcp-hub-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "mcp-hubd"
 version = "0.3.0"
 dependencies = [

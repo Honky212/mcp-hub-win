@@ -62,7 +62,7 @@ if (Test-Path -LiteralPath $zip) {
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
 $releaseDirectory = Join-Path $workspace 'target\release'
-$executables = @('mcp-hub.exe', 'mcp-hubd.exe', 'mcp-hub-gateway.exe')
+$executables = @('mcp-hub.exe', 'mcp-hubd.exe', 'mcp-hub-gateway.exe', 'mcp-hub-tray.exe')
 foreach ($executable in $executables) {
     $source = Join-Path $releaseDirectory $executable
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
